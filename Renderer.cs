@@ -23,7 +23,8 @@ public static partial class Renderer
     public static readonly Color Card = Color.FromArgb(32, 32, 32);
     public static readonly Color Accent = Color.FromArgb(30, 215, 96);
     public static readonly Color Text = Color.White;
-    public static readonly Color Muted = Color.FromArgb(179, 179, 179);
+    // Um pouco mais claro que o cinza do Spotify (179): na tela de 16 bits do WigiDash o 179 em letra fina sumia.
+    public static readonly Color Muted = Color.FromArgb(205, 205, 205);
     public static readonly Color Dim = Color.FromArgb(105, 105, 105);
     public static readonly Color Track = Color.FromArgb(77, 77, 77);
 
@@ -1106,16 +1107,27 @@ public static partial class Renderer
         return g;
     }
 
+    /// <summary>Menor letra que ainda se lê na telinha do WigiDash (abaixo disso o traço some).</summary>
+    public const float MinTextPx = 13;
+
+    /// <summary>
+    /// Fonte do texto. A tela do WigiDash é pequena e mostra 16 bits de cor: Segoe UI normal em 11 px virava um traço
+    /// de meio pixel, cinza e quase sumia. Por isso o texto comum usa a fonte secundária do tema (Segoe UI Semibold,
+    /// a mesma do Discord nos rótulos), nunca fica menor que <see cref="MinTextPx"/>, e o negrito continua Bold.
+    /// </summary>
     private static Font Font(WidgetTheme theme, float px, bool bold = false)
     {
-        var family = string.IsNullOrWhiteSpace(theme.PrimaryFontFamily) ? "Segoe UI" : theme.PrimaryFontFamily;
+        var size = Math.Max(MinTextPx, px);
+        var family = bold ? theme.PrimaryFontFamily : theme.SecondaryFontFamily;
+        if (string.IsNullOrWhiteSpace(family))
+            family = bold ? "Segoe UI" : "Segoe UI Semibold";
         try
         {
-            return new Font(family, Math.Max(7, px), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font(family, size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
         catch (ArgumentException)
         {
-            return new Font("Segoe UI", Math.Max(7, px), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
     }
 
