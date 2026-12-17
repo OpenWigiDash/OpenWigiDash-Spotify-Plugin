@@ -146,6 +146,15 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
     /// <summary>Ações do toque longo agora; <c>null</c> = este widget (ou o estado atual) não tem menu.</summary>
     protected virtual IReadOnlyList<SheetAction>? LongPressActions() => null;
 
+    /// <summary>
+    /// Ações que continuam em tela cheia (letra, fila, lista da playlist...): a tela cheia do menu passa direto para
+    /// a ação, sem sair e entrar de novo (o aviso atrasado de "saiu da tela cheia" fechava a tela da ação).
+    /// </summary>
+    protected virtual bool SheetStaysFullscreen(string key) => false;
+
+    /// <summary>Conta conectada e com todas as permissões (sem ela a ação só avisa, e a tela cheia não fica).</summary>
+    protected static bool HasAccount => Account.Connected && !Account.NeedsReconnect;
+
     /// <summary>Faz a ação escolhida (o menu já fechou). Devolve o aviso para o card.</summary>
     protected virtual Task<string?> RunSheetActionAsync(string key) => CommonActionAsync(key);
 
@@ -254,6 +263,8 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
                 case TouchKind.LongPress:
                     _hold = 0;
                     _swallowTap = true;
+                    // Solta o "apertado" do widget agora, ainda no tamanho pequeno (em tela cheia a posição seria outra).
+                    await OnTouchAsync(new TouchEvent { Kind = TouchKind.PressEnded, X = touch.X, Y = touch.Y }, cancellationToken).ConfigureAwait(false);
                     await OpenSheetAsync(actions).ConfigureAwait(false);
                     return;
                 case TouchKind.Tap when _swallowTap:
@@ -266,14 +277,23 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask IWidgetInstance.OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken)
     {
-        if (!fullscreen && _sheet is not null)
+        if (_sheet is not null || _sheetOwnsFullscreen)
         {
-            _sheet = null;
-            _sheetMadeFullscreen = false;
+            // A tela cheia é do menu: o widget por baixo continua achando que está pequeno.
+            if (!fullscreen)
+            {
+                _sheet = null;
+                _sheetMadeFullscreen = false;
+                _sheetOwnsFullscreen = false;
+            }
+            Context.RequestRender();
+            return;
         }
         await OnFullscreenChangedAsync(fullscreen, cancellationToken).ConfigureAwait(false);
         Context.RequestRender();
     }
+
+    private bool _sheetOwnsFullscreen;
 
     private async Task OpenSheetAsync(IReadOnlyList<SheetAction> actions)
     {
@@ -281,7 +301,10 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
         _sheetPressed = -2;
         _sheetTouchedAt = Context.Host.Time.GetUtcNow();
         Context.RequestRender();
+        _sheetOwnsFullscreen = true;
         _sheetMadeFullscreen = await Context.RequestFullscreenAsync(true, Context.Stopping).ConfigureAwait(false);
+        if (!_sheetMadeFullscreen)
+            _sheetOwnsFullscreen = false;
         Context.RequestRender();
         _ = AutoCloseAsync(_sheet);
     }
@@ -315,8 +338,25 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
             _sheetMadeFullscreen = false;
             await Context.RequestFullscreenAsync(false, Context.Stopping).ConfigureAwait(false);
         }
+        _sheetOwnsFullscreen = false;
         Context.RequestRender();
     }
+
+    /// <summary>Fecha o menu deixando a tela cheia para a ação: o widget passa a saber que está em tela cheia.</summary>
+    private async Task HandOverFullscreenAsync()
+    {
+        _sheet = null;
+        _sheetPressed = -2;
+        var had = _sheetMadeFullscreen;
+        _sheetMadeFullscreen = false;
+        _sheetOwnsFullscreen = false;
+        if (had)
+            await OnFullscreenChangedAsync(true, Context.Stopping).ConfigureAwait(false);
+        Context.RequestRender();
+    }
+
+    /// <summary>A ação começou com a tela cheia que veio do menu (para voltar ao tamanho pequeno ao fechar).</summary>
+    protected bool FromSheet { get; private set; }
 
     private async Task OnSheetTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
@@ -332,8 +372,6 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
                 Context.RequestRender();
                 return;
             case TouchKind.PressEnded:
-                if (_swallowTap)
-                    await OnTouchAsync(touch, cancellationToken).ConfigureAwait(false); // solta o "apertado" do widget
                 _sheetPressed = -2;
                 Context.RequestRender();
                 return;
@@ -345,15 +383,25 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
                 return;
             case TouchKind.Tap when hit >= 0 && hit == _sheetDownIndex:
                 var key = sheet.Actions[hit].Key;
-                await CloseSheetAsync().ConfigureAwait(false); // fecha antes: toque duplo não repete a ação
+                // Fecha antes de agir: toque duplo não repete a ação.
+                var stays = SheetStaysFullscreen(key) && _sheetMadeFullscreen;
+                if (stays)
+                    await HandOverFullscreenAsync().ConfigureAwait(false);
+                else
+                    await CloseSheetAsync().ConfigureAwait(false);
                 try
                 {
+                    FromSheet = stays;
                     ShowToast(await RunSheetActionAsync(key).ConfigureAwait(false));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     Session.Logger?.LogDebug(ex, "Ação do menu falhou.");
                     ShowToast("Não deu certo, tente de novo");
+                }
+                finally
+                {
+                    FromSheet = false;
                 }
                 return;
         }
@@ -540,11 +588,16 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         return ValueTask.FromResult(Renderer.RenderNowPlaying(Context.PixelSize, Context.Theme, view));
     }
 
+    private bool _lyricsFromSheet;
+
     public override ValueTask OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken)
     {
         _fullscreen = fullscreen;
         if (!fullscreen)
         {
+            if (_lyricsFromSheet)
+                _showLyrics = false;
+            _lyricsFromSheet = false;
             // Saiu da tela cheia (pelo host ou pelo botão): as listas só existem lá.
             _overlay = null;
             lock (_saveGate)
@@ -989,6 +1042,14 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         ];
     }
 
+    protected override bool SheetStaysFullscreen(string key) => key switch
+    {
+        "lyrics" or "expand" => true,
+        "save" => HasAccount && Account.Track is not null,
+        "queue" or "devices" => HasAccount,
+        _ => false,
+    };
+
     protected override async Task<string?> RunSheetActionAsync(string key)
     {
         switch (key)
@@ -998,24 +1059,35 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
                     return null;
                 if (Account.Track is not { } track)
                     return "Não achei a música no Spotify";
+                // Fechar o "Salvar em" volta para o card pequeno, como quem abriu pelo menu espera.
+                _overlayMadeFullscreen = FromSheet;
                 await OpenSaveAsync(track).ConfigureAwait(false);
                 return null;
             case "queue":
-                if (await RequireAccountAsync().ConfigureAwait(false))
-                    await OpenListAsync(OverlayKind.Queue, "Fila", "Toque numa música para ir para ela (as de cima já tocaram)", Account.GetQueueAsync).ConfigureAwait(false);
+                _overlayMadeFullscreen = FromSheet;
+                if (!await RequireAccountAsync().ConfigureAwait(false))
+                    return null;
+                await OpenListAsync(OverlayKind.Queue, "Fila", "Toque numa música para ir para ela (as de cima já tocaram)", Account.GetQueueAsync).ConfigureAwait(false);
                 return null;
             case "devices":
-                if (await RequireAccountAsync().ConfigureAwait(false))
-                    await OpenListAsync(OverlayKind.Devices, "Tocar em", "Escolha o aparelho onde o Spotify vai tocar", Account.GetDevicesAsync).ConfigureAwait(false);
+                _overlayMadeFullscreen = FromSheet;
+                if (!await RequireAccountAsync().ConfigureAwait(false))
+                    return null;
+                await OpenListAsync(OverlayKind.Devices, "Tocar em", "Escolha o aparelho onde o Spotify vai tocar", Account.GetDevicesAsync).ConfigureAwait(false);
                 return null;
             case "lyrics":
+                // Player em tela cheia com a letra; minimizar (botão do canto) volta ao card sem a letra.
                 _showLyrics = true;
+                _lyricsFromSheet = true;
                 if (!_fullscreen)
                     await ToggleFullscreenAsync().ConfigureAwait(false);
+                Context.RequestRender();
                 return null;
             case "expand":
+                _showLyrics = false;
                 if (!_fullscreen)
                     await ToggleFullscreenAsync().ConfigureAwait(false);
+                Context.RequestRender();
                 return null;
         }
         return await CommonActionAsync(key).ConfigureAwait(false);
@@ -1459,6 +1531,8 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
     protected override ActionSheetState SheetHeader(IReadOnlyList<SheetAction> actions) =>
         new(Options.Title ?? "Spotify", Options.Subtitle ?? "", Options.ImageUrl, null, actions);
 
+    protected override bool SheetStaysFullscreen(string key) => key == "browse" && HasAccount;
+
     protected override async Task<string?> RunSheetActionAsync(string key)
     {
         if (Options.Uri is not { } uri)
@@ -1676,6 +1750,8 @@ public sealed class QrInstance : SpotifyInstanceBase
         return list;
     }
 
+    protected override bool SheetStaysFullscreen(string key) => key == "full";
+
     protected override ActionSheetState SheetHeader(IReadOnlyList<SheetAction> actions)
     {
         var (_, title, subtitle, art) = Content();
@@ -1691,8 +1767,9 @@ public sealed class QrInstance : SpotifyInstanceBase
                 _clipboardSeen = WinClipboard.Sequence;
                 return ok ? "Link copiado! É só colar" : "Não deu para copiar, tente de novo";
             case "full":
-                if (await Context.RequestFullscreenAsync(true, Context.Stopping).ConfigureAwait(false))
+                if (!_fullscreen && await Context.RequestFullscreenAsync(true, Context.Stopping).ConfigureAwait(false))
                     _fullscreen = true;
+                Context.RequestRender();
                 return null;
             case "mode:jam" or "mode:current" or "mode:link":
                 await SaveAsync(Options with { Mode = key[5..] }).ConfigureAwait(false);
@@ -2167,6 +2244,8 @@ public sealed class DevicesInstance : SpotifyInstanceBase
         new SheetAction("thispc", "Tocar neste PC", Glyph.Computer, Account.Player?.IsLocal == true, Account.Player?.IsLocal == true ? "Já está aqui" : null),
         PlayPauseAction(),
     ];
+
+    protected override bool SheetStaysFullscreen(string key) => key == "devices" && HasAccount;
 
     protected override async Task<string?> RunSheetActionAsync(string key)
     {

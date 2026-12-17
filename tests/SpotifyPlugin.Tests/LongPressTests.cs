@@ -115,4 +115,65 @@ public class LongPressTests
         Assert.Equal(-1, l.HitTest(500, 591));
         Assert.Equal(-1, l.HitTest((int)l.Close.X + 20, (int)l.Close.Y + 20));
     }
+
+    /// <summary>Widget de teste: "fica" continua em tela cheia (como Letra), "volta" não (como Curtir).</summary>
+    private sealed class Probe(IWidgetContext context) : SpotifyInstanceBase(context)
+    {
+        public bool Full;
+        public List<string> Ran = [];
+        public override ValueTask<WidgetFrame> RenderAsync(RenderReason reason, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Renderer.RenderButton(Context.PixelSize, Context.Theme, Glyph.Play, "x", null, false));
+        public override ValueTask OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+        public override ValueTask OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken) { Full = fullscreen; return ValueTask.CompletedTask; }
+        protected override IReadOnlyList<SheetAction>? LongPressActions() => [new("fica", "Fica", Glyph.Lyrics), new("volta", "Volta", Glyph.Heart)];
+        protected override bool SheetStaysFullscreen(string key) => key == "fica";
+        protected override Task<string?> RunSheetActionAsync(string key) { Ran.Add(key + (Full ? ":cheia" : ":pequena")); return Task.FromResult<string?>(null); }
+    }
+
+    private static async Task<(Probe, FakePanel, IWidgetInstance)> OpenMenu()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(198, 143));
+        var probe = new Probe(context);
+        IWidgetInstance w = probe;
+        await w.OnTouchAsync(Touch(TouchKind.PressStarted, 50, 50), default);
+        await w.OnTouchAsync(Touch(TouchKind.LongPress, 50, 50, 1), default);
+        await w.OnFullscreenChangedAsync(true, default); // o painel avisa: entrou em tela cheia (do menu)
+        Assert.False(probe.Full); // o widget por baixo não acha que é dele
+        panel.Size = new PixelSize(1016, 592);
+        await w.OnTouchAsync(Touch(TouchKind.PressEnded, 50, 50), default);
+        await w.OnTouchAsync(Touch(TouchKind.Tap, 50, 50), default);
+        return (probe, panel, w);
+    }
+
+    private static async Task Choose(IWidgetInstance w, int index)
+    {
+        var b = ActionSheetLayout.For(new PixelSize(1016, 592), 2).Buttons[index];
+        var (x, y) = ((int)(b.X + b.Width / 2), (int)(b.Y + b.Height / 2));
+        await w.OnTouchAsync(Touch(TouchKind.PressStarted, x, y), default);
+        await w.OnTouchAsync(Touch(TouchKind.PressEnded, x, y), default);
+        await w.OnTouchAsync(Touch(TouchKind.Tap, x, y), default);
+    }
+
+    [Fact]
+    public async Task Acao_em_tela_cheia_herda_a_tela_do_menu_sem_sair_e_entrar()
+    {
+        var (probe, panel, w) = await OpenMenu();
+        await Choose(w, 0);
+        Assert.Equal(["fica:cheia"], probe.Ran);
+        Assert.Equal([true], panel.FullscreenRequests); // nenhum "sair" que chegaria atrasado
+        Assert.True(probe.Full);
+        await w.OnFullscreenChangedAsync(false, default); // minimizar depois é com o widget
+        Assert.False(probe.Full);
+    }
+
+    [Fact]
+    public async Task Acao_rapida_fecha_a_tela_cheia_antes()
+    {
+        var (probe, panel, w) = await OpenMenu();
+        await Choose(w, 1);
+        Assert.Equal(["volta:pequena"], probe.Ran);
+        Assert.Equal([true, false], panel.FullscreenRequests);
+        await w.OnFullscreenChangedAsync(false, default); // o aviso atrasado não muda nada
+        Assert.False(probe.Full);
+    }
 }
