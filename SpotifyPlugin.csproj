@@ -7,7 +7,7 @@
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <WindowsSdkPackageVersion>10.0.19041.38</WindowsSdkPackageVersion>
     <RootNamespace>SpotifyWidget</RootNamespace>
-    <AssemblyName>SpotifyWidget</AssemblyName>
+    <AssemblyName>OpenWigiDash.Spotify</AssemblyName>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -26,7 +26,7 @@
     <OpenWigiDashPlugin>true</OpenWigiDashPlugin>
     <PackageId>OpenWigiDash.Spotify</PackageId>
     <Title>Spotify</Title>
-    <Version>1.3.0-preview.1</Version>
+    <Version>1.0.0-preview.1</Version>
     <PackageTags>spotify;music;player;lyrics;nowplaying;playlist;jam;media</PackageTags>
     <PackageProjectUrl>https://github.com/OpenWigiDash/OpenWigiDash-Spotify-Plugin</PackageProjectUrl>
     <RepositoryUrl>https://github.com/OpenWigiDash/OpenWigiDash-Spotify-Plugin</RepositoryUrl>
@@ -35,8 +35,26 @@
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
 
+  <!-- O SDK vem do nuget.org. Para testar mudanças no SDK antes de publicar, compile com
+       -p:UseLocalOpenWigiSdk=true e o repo OpenWigiDashManager clonado ao lado deste. -->
+  <PropertyGroup>
+    <OpenWigiSdkVersion>3.2.0-preview.1</OpenWigiSdkVersion>
+    <OpenWigiSdkProject Condition="'$(OpenWigiSdkProject)' == ''">$(MSBuildThisFileDirectory)..\OpenWigiDashManager\src\OpenWigi.Sdk\OpenWigi.Sdk.csproj</OpenWigiSdkProject>
+  </PropertyGroup>
+
+  <!-- Contrato e UI vêm do host (uma cópia só): o plugin compila contra eles mas não leva junto. -->
+  <ItemGroup Condition="'$(UseLocalOpenWigiSdk)' == 'true'">
+    <ProjectReference Include="$(OpenWigiSdkProject)" Private="false" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseLocalOpenWigiSdk)' != 'true'">
+    <PackageReference Include="OpenWigiDash.Sdk" Version="$(OpenWigiSdkVersion)" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- Pelo pacote, o NuGet importa o .targets do SDK sozinho; pela referência de projeto, importamos à mão. -->
+  <Import Project="$([System.IO.Path]::GetDirectoryName($(OpenWigiSdkProject)))\build\OpenWigiDash.Sdk.targets"
+          Condition="'$(UseLocalOpenWigiSdk)' == 'true'" />
+
   <ItemGroup>
-    <PackageReference Include="OpenWigiDash.Sdk" Version="3.2.0-preview.1" ExcludeAssets="runtime" />
     <PackageReference Include="MudBlazor" Version="9.11.0" ExcludeAssets="runtime" />
     <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />

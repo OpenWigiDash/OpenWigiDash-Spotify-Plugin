@@ -62,7 +62,7 @@ dotnet pack SpotifyPlugin.csproj -c Release -o nupkgs
 ```
 
 O `dotnet pack` gera o pacote de plugin (`packageType` `OpenWigiDashPlugin`, arquivos em `plugin/`). A publicação
-no nuget.org é pelo workflow **Release Widget**: uma tag `v1.3.0-preview.1` (ou Run workflow com a versão).
+no nuget.org é pelo workflow **Release Widget**: uma tag `v1.0.0-preview.1` (ou Run workflow com a versão).
 
 ## Licença
 
