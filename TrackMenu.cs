@@ -15,8 +15,12 @@ namespace SpotifyWidget;
 /// <param name="InLiked">A lista é das Curtidas (já se sabe que está curtida; tirar some da lista).</param>
 /// <param name="Open">Abre artista ou álbum na tela da playlist (uri, nome, capa); nulo = sem "Ir para".</param>
 /// <param name="Removed">A música saiu da lista aberta (tirada da playlist ou das Curtidas).</param>
+/// <param name="Editable">Já se sabe se a playlist é sua (nulo = pergunta ao Spotify).</param>
+/// <param name="Move">Abre o "mover na playlist" desta música (nulo = a lista não deixa mover).</param>
+/// <param name="Select">Entra no modo de seleção com esta música marcada.</param>
 public sealed record TrackMenuOptions(string? PlaylistUri = null, string? PlaylistName = null, bool InLiked = false,
-    Func<string, string, string?, Task>? Open = null, Action<string>? Removed = null);
+    Func<string, string, string?, Task>? Open = null, Action<string>? Removed = null, bool? Editable = null,
+    Action<ListItem>? Move = null, Action<ListItem>? Select = null);
 
 /// <summary>Letra de uma música qualquer, página por página (sem tempo: não é a que está tocando).</summary>
 public sealed record LyricsPageState(NowPlaying Track, string? ImageUrl, int Page);
@@ -219,6 +223,7 @@ public abstract partial class SpotifyInstanceBase
         lock (_saveGate)
             _save = null;
         _saveClosed = null;
+        _saveManyDone = null;
         _lyricsPage = null;
     }
 
@@ -243,7 +248,8 @@ public abstract partial class SpotifyInstanceBase
 
         // Curtida e "a playlist é sua?" antes de mostrar, para os botões não mudarem de lugar debaixo do dedo.
         var likedTask = options.InLiked ? Task.FromResult<bool?>(true) : Account.LikedAsync(item.Id);
-        var editTask = options.PlaylistUri is { } pl ? Account.CanEditPlaylistAsync(pl) : Task.FromResult(false);
+        var editTask = options.Editable is { } known ? Task.FromResult(known)
+            : options.PlaylistUri is { } pl ? Account.CanEditPlaylistAsync(pl) : Task.FromResult(false);
         await Task.WhenAny(Task.WhenAll(likedTask, editTask), Task.Delay(1500)).ConfigureAwait(false);
         bool? liked = likedTask.IsCompletedSuccessfully ? likedTask.Result : null;
         var editable = editTask.IsCompletedSuccessfully && editTask.Result;
@@ -264,12 +270,16 @@ public abstract partial class SpotifyInstanceBase
         };
         if (editable)
             actions.Add(new SheetAction("remove", "Tirar desta playlist", Glyph.Remove, false, options.PlaylistName));
+        if (editable && options.Move is not null)
+            actions.Add(new SheetAction("move", "Mover na playlist", Glyph.Move, false, "Pro topo, subir, descer..."));
         actions.Add(new SheetAction("lyrics", "Ver a letra", Glyph.Lyrics));
         if (options.Open is not null && artistUri is not null)
             actions.Add(new SheetAction("artist", "Ir para o artista", Glyph.Artist, false, meta!.Artists.FirstOrDefault()));
         if (options.Open is not null && meta?.AlbumUri is { Length: > 0 } && !string.IsNullOrEmpty(meta.Album))
             actions.Add(new SheetAction("album", "Ir para o álbum", Glyph.Album, false, meta.Album));
         actions.Add(new SheetAction("copy", "Copiar o link", Glyph.Link, false, "Para mandar no WhatsApp"));
+        if (options.Select is not null)
+            actions.Add(new SheetAction("select", "Selecionar várias", Glyph.Select, false, "Salvar, curtir ou tirar várias"));
         var subtitle = string.Join(" · ", new[] { artists, meta?.Album ?? "" }.Where(x => x.Length > 0));
         ShowItemSheet(new ActionSheetState(item.Title, subtitle, item.ImageUrl, null, actions), key => RunTrackActionAsync(key, item, options, artists));
     }
@@ -311,6 +321,12 @@ public abstract partial class SpotifyInstanceBase
                 return null;
             case "copy":
                 return await CopyLinkAsync(item.Id).ConfigureAwait(false);
+            case "move":
+                options.Move?.Invoke(item);
+                return null;
+            case "select":
+                options.Select?.Invoke(item);
+                return null;
         }
         return null;
     }
@@ -424,6 +440,30 @@ public abstract partial class SpotifyInstanceBase
             }).ConfigureAwait(false);
     }
 
+    /// <summary>"Salvar em" de várias músicas (modo de seleção): marca os lugares e todas entram (sem repetir).</summary>
+    protected async Task OpenSaveManyAsync(IReadOnlyList<string> uris, string subtitle, string? imageUrl, Func<Task>? onSaved)
+    {
+        var id = Guid.NewGuid();
+        _saveClosed = null;
+        _saveManyDone = onSaved;
+        var title = uris.Count == 1 ? "1 música" : $"{uris.Count} músicas";
+        lock (_saveGate)
+            _save = new SaveState(id, uris[0], title, subtitle, imageUrl, null, new Dictionary<string, bool>(), new Dictionary<string, bool>(), Uris: uris);
+        Context.RequestRender();
+        try
+        {
+            var targets = await Account.GetSaveTargetsAsync().ConfigureAwait(false);
+            // Várias de uma vez: não confere lugar por lugar (seriam muitas perguntas); marcar = salvar lá.
+            UpdateSave(id, s => targets.Aggregate(s with { Targets = targets }, (acc, t) => acc.WithHas(t.Id, false)));
+        }
+        catch (Exception ex)
+        {
+            UpdateSave(id, s => s with { Error = ex is SpotifyApiException ? ex.Message : "Não deu para carregar suas playlists" });
+        }
+    }
+
+    private Func<Task>? _saveManyDone;
+
     private async Task CloseSavePanelAsync(string? toast)
     {
         lock (_saveGate)
@@ -521,6 +561,16 @@ public abstract partial class SpotifyInstanceBase
                     break;
                 }
                 UpdateSave(st.Id, s => s with { Saving = true });
+                if (st.Many)
+                {
+                    var many = await Account.SaveManyAsync(st.Uris!, changes.Where(c => c.Add).Select(c => c.Target).ToList()).ConfigureAwait(false);
+                    var done = _saveManyDone;
+                    _saveManyDone = null;
+                    await CloseSavePanelAsync(many).ConfigureAwait(false);
+                    if (done is not null)
+                        await done().ConfigureAwait(false);
+                    break;
+                }
                 var result = await Account.ApplySaveAsync(st.Uri, changes).ConfigureAwait(false);
                 await CloseSavePanelAsync(result).ConfigureAwait(false);
                 break;

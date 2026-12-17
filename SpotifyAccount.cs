@@ -973,11 +973,13 @@ public sealed class SpotifyAccount
         string context, string? current)
     {
         var list = new List<ListItem>();
+        var position = 0; // posição de verdade na playlist (conta também as que não aparecem, como arquivos locais)
         foreach (var row in rows)
         {
             DateTimeOffset? added = DateTimeOffset.TryParse(row?["added_at"]?.GetValue<string>(), out var at) ? at : null;
-            if (TrackItem(track(row), image, context, current, added, album, list.Count) is { } item)
+            if (TrackItem(track(row), image, context, current, added, album, position) is { } item)
                 list.Add(item);
+            position++;
         }
         return list;
     }
@@ -1392,6 +1394,122 @@ public sealed class SpotifyAccount
     }
 
     /// <summary>Mudança numa playlist: rota nova (/items) e, se o Spotify não conhecer, a de antes (/tracks).</summary>
+    /// <summary>Muda a música de lugar na playlist (<paramref name="insertBefore"/> é contado antes de tirar).</summary>
+    public async Task<string?> MoveInPlaylistAsync(string playlistUri, int from, int insertBefore, string okText)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var id = playlistUri.Split(':')[^1];
+        return await RunAsync(async () =>
+        {
+            var body = new JsonObject { ["range_start"] = from, ["insert_before"] = insertBefore, ["range_length"] = 1 };
+            var answer = await PlaylistEditAsync(HttpMethod.Put, id, body, body.DeepClone()).ConfigureAwait(false);
+            if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                _snapshots[id] = snapshot;
+        }, okText).ConfigureAwait(false);
+    }
+
+    /// <summary>Várias músicas de uma vez em cada lugar marcado. Nas playlists, as que já estão lá não entram de novo.</summary>
+    public async Task<string?> SaveManyAsync(IReadOnlyList<string> uris, IReadOnlyList<SaveTarget> targets)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        if (uris.Count == 0 || targets.Count == 0)
+            return null;
+        var names = new List<string>();
+        var skipped = 0;
+        var error = await RunAsync(async () =>
+        {
+            foreach (var target in targets)
+            {
+                if (target.Liked)
+                {
+                    foreach (var chunk in uris.Chunk(40))
+                        await RequestAsync(HttpMethod.Put, "me/library?uris=" + Uri.EscapeDataString(string.Join(",", chunk)), null).ConfigureAwait(false);
+                    names.Add(target.Name);
+                    continue;
+                }
+                await ContainsAsync(target, uris[0], fresh: true).ConfigureAwait(false); // lê a playlist inteira uma vez
+                var already = _playlistUris.TryGetValue(target.Id, out var cached) ? cached.Uris : [];
+                var fresh = uris.Distinct().Where(u => !already.Contains(u)).ToList();
+                skipped += uris.Count - fresh.Count;
+                foreach (var chunk in fresh.Chunk(100))
+                {
+                    var body = new JsonObject { ["uris"] = new JsonArray(chunk.Select(u => (JsonNode)JsonValue.Create(u)!).ToArray()) };
+                    var answer = await PlaylistEditAsync(HttpMethod.Post, target.Id, body, body.DeepClone()).ConfigureAwait(false);
+                    if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                    {
+                        _snapshots[target.Id] = snapshot;
+                        _playlistUris[target.Id] = (snapshot, new HashSet<string>(already.Concat(chunk)));
+                        already = _playlistUris[target.Id].Uris;
+                    }
+                }
+                names.Add(target.Name);
+            }
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        if (error is not null)
+            return error;
+        static string Songs(int n) => n == 1 ? "1 música" : $"{n} músicas";
+        if (names.Count != 1)
+            return $"{Songs(uris.Count)} salvas em {names.Count} lugares" + (skipped > 0 ? " (as que já estavam não repetiram)" : "");
+        var saved = uris.Count - skipped;
+        var already = skipped == 0 ? "" : skipped == 1 ? " (1 já estava lá)" : $" ({skipped} já estavam lá)";
+        return saved == 0 ? $"Já estavam todas em {names[0]}" : (saved == 1 ? "1 música salva" : $"{saved} músicas salvas") + $" em {names[0]}{already}";
+    }
+
+    /// <summary>Tira várias músicas da playlist de uma vez (o Spotify tira todas as vezes que cada uma aparece).</summary>
+    public async Task<string?> RemoveManyFromPlaylistAsync(string playlistUri, string playlistName, IReadOnlyList<string> uris)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var id = playlistUri.Split(':')[^1];
+        var error = await RunAsync(async () =>
+        {
+            foreach (var chunk in uris.Distinct().Chunk(100))
+            {
+                var body = new JsonObject { ["items"] = new JsonArray(chunk.Select(u => (JsonNode)new JsonObject { ["uri"] = u }).ToArray()) };
+                var old = new JsonObject { ["tracks"] = new JsonArray(chunk.Select(u => (JsonNode)new JsonObject { ["uri"] = u }).ToArray()) };
+                var answer = await PlaylistEditAsync(HttpMethod.Delete, id, body, old).ConfigureAwait(false);
+                if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                    _snapshots[id] = snapshot;
+            }
+            _playlistUris.TryRemove(id, out _);
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        return error ?? (uris.Count == 1 ? $"1 música tirada de {playlistName}" : $"{uris.Count} músicas tiradas de {playlistName}");
+    }
+
+    /// <summary>Curte (ou tira das Curtidas) várias músicas de uma vez.</summary>
+    public async Task<string?> SetLikedManyAsync(IReadOnlyList<string> uris, bool like)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var error = await RunAsync(async () =>
+        {
+            foreach (var chunk in uris.Distinct().Chunk(40))
+                await RequestAsync(like ? HttpMethod.Put : HttpMethod.Delete, "me/library?uris=" + Uri.EscapeDataString(string.Join(",", chunk)), null)
+                    .ConfigureAwait(false);
+            if (Player?.Track?.Uri is { } playing && uris.Contains(playing))
+            {
+                _likedUri = playing;
+                _liked = like;
+            }
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        var count = uris.Count == 1 ? "1 música" : $"{uris.Count} músicas";
+        return error ?? (like ? $"{count} nas Curtidas" : $"{count} fora das Curtidas");
+    }
+
+    /// <summary>Põe várias na fila, na ordem (o Spotify só aceita uma por vez).</summary>
+    public async Task<string?> AddManyToQueueAsync(IReadOnlyList<string> uris)
+    {
+        foreach (var uri in uris)
+            if (await CommandAsync(HttpMethod.Post, "me/player/queue?uri=" + Uri.EscapeDataString(uri), null, null, null).ConfigureAwait(false) is { } error)
+                return error;
+        return uris.Count == 1 ? "Na fila: toca depois desta" : $"{uris.Count} músicas na fila";
+    }
+
     private async Task<JsonNode?> PlaylistEditAsync(HttpMethod method, string id, JsonNode body, JsonNode oldBody)
     {
         try

@@ -16,8 +16,12 @@ public enum SaveHit { None, Close, Row, Cancel, Done, Prev, Next, PageNum }
 /// (sem a chave = deixa como está).
 /// </summary>
 public sealed record SaveState(Guid Id, string Uri, string Title, string Artist, string? ImageUrl, IReadOnlyList<SaveTarget>? Targets,
-    IReadOnlyDictionary<string, bool> Has, IReadOnlyDictionary<string, bool> Want, int Page = 0, string? Error = null, bool Saving = false)
+    IReadOnlyDictionary<string, bool> Has, IReadOnlyDictionary<string, bool> Want, int Page = 0, string? Error = null, bool Saving = false,
+    IReadOnlyList<string>? Uris = null)
 {
+    /// <summary>Várias músicas de uma vez (modo de seleção): só adiciona, e as que já estão não entram de novo.</summary>
+    public bool Many => Uris is { Count: > 0 };
+
     public bool? Known(string id) => Has.TryGetValue(id, out var has) ? has : null;
 
     public bool Checked(string id) => Want.TryGetValue(id, out var want) ? want : Known(id) == true;

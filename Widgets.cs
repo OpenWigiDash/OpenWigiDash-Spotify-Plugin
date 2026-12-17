@@ -1181,6 +1181,8 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 : await Account.GetContextPageAsync(uri, title, image).ConfigureAwait(false);
             if (ReferenceEquals(_browse, loading))
                 _browse = loading with { Page = page, Error = page is null ? "Não deu para abrir." : null };
+            if (page is not null && uri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
+                _ = CheckEditableAsync(uri);
         }
         catch (Exception ex)
         {
@@ -1188,6 +1190,20 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 _browse = loading with { Error = ex is SpotifyApiException ? ex.Message : "Não deu para carregar. Tente de novo." };
         }
         Context.RequestRender();
+    }
+
+    /// <summary>A playlist é sua? Libera "Tirar daqui" e "Mover" (pergunta em segundo plano).</summary>
+    private async Task CheckEditableAsync(string uri)
+    {
+        try
+        {
+            if (await Account.CanEditPlaylistAsync(uri).ConfigureAwait(false) && _browse is { } st && st.Uri == uri)
+                Show(st with { Editable = true });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Sem resposta: a lista funciona igual, só sem tirar e mover.
+        }
     }
 
     private async Task CloseAsync(string? toast)
@@ -1253,6 +1269,10 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 if (st.PageIndex > 0)
                     Show(st with { PageIndex = st.PageIndex - 1 });
                 return;
+            case TouchKind.LongPress when st.Selecting && hit == BrowseHit.Row && _downHit == (hit, arg) && !BrowseGesture.IsDrag(_moved, layout.S):
+                _rowLongPressed = true;
+                ToggleSelected(st, layout, arg);
+                return;
             case TouchKind.LongPress when st.Menu == BrowseMenu.None && hit == BrowseHit.Row && _downHit == (hit, arg)
                                           && !BrowseGesture.IsDrag(_moved, layout.S):
                 // Segurar uma linha: menu daquela música (ou álbum/playlist), sem tocar nada.
@@ -1288,6 +1308,9 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
             if (hit == BrowseHit.Row && _downHit != (hit, arg))
                 return; // começou em outra linha: não é um toque nesta música
         }
+
+        if (st.Selecting && await OnSelectTapAsync(st, layout, hit, arg).ConfigureAwait(false))
+            return;
 
         switch (hit)
         {
@@ -1374,10 +1397,19 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 Open: async (uri, title, image) =>
                 {
                     if (_browse is { } now)
-                        _back.Push(now);
+                        _back.Push(now with { Selected = null });
                     await OpenAsync(uri, title, image).ConfigureAwait(false);
                 },
-                Removed: RemoveFromView)).ConfigureAwait(false);
+                Removed: RemoveFromView,
+                Editable: st.Editable ? true : null,
+                // Mover só na ordem da playlist (ordenada por título, "subir uma" não faria sentido na tela).
+                Move: st.Uri.StartsWith("spotify:playlist:", StringComparison.Ordinal) && st.Sort == BrowseSort.Custom && !st.Descending && st.Filter is null
+                    ? ShowMoveSheet : null,
+                Select: it =>
+                {
+                    if (_browse is { } now)
+                        Show(now with { Selected = new HashSet<string> { it.Id }, Menu = BrowseMenu.None });
+                })).ConfigureAwait(false);
             return;
         }
         if (item.Kind is not ("album" or "playlist"))
@@ -1410,12 +1442,154 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
         });
     }
 
+    // ------------------------------------------------------------------ Mover na playlist
+
+    private void ShowMoveSheet(ListItem item)
+    {
+        if (_browse is not { Page: { } page } st || item.Meta is not { } meta)
+            return;
+        var list = page.Items;
+        var idx = -1;
+        for (var i = 0; i < list.Count; i++)
+            if (list[i].Meta?.Position == meta.Position && list[i].Id == item.Id)
+                idx = i;
+        if (idx < 0)
+            return;
+        var pos = meta.Position;
+        var total = Math.Max(page.Total, (list.LastOrDefault()?.Meta?.Position ?? 0) + 1);
+        var actions = new List<SheetAction>();
+        if (idx > 0)
+        {
+            actions.Add(new SheetAction("top", "Pro topo", Glyph.ToTop, false, "Vira a primeira"));
+            actions.Add(new SheetAction("up", "Subir uma", Glyph.ChevronUp, false, $"Acima de {list[idx - 1].Title}"));
+        }
+        if (idx < list.Count - 1)
+        {
+            actions.Add(new SheetAction("down", "Descer uma", Glyph.ChevronDown, false, $"Abaixo de {list[idx + 1].Title}"));
+            actions.Add(new SheetAction("end", "Pro fim", Glyph.ToEnd, false, "Vira a última"));
+        }
+        if (actions.Count == 0)
+            return;
+        var playlist = st.Uri;
+        ShowItemSheet(new ActionSheetState(item.Title, $"Mover · está em {idx + 1}º de {list.Count}", item.ImageUrl, null, actions), async key =>
+        {
+            var (before, text) = key switch
+            {
+                "top" => (0, "Foi pro topo"),
+                "up" => (list[idx - 1].Meta!.Position, "Subiu uma"),
+                "down" => (list[idx + 1].Meta!.Position + 1, "Desceu uma"),
+                _ => (total, "Foi pro fim"),
+            };
+            var result = await Account.MoveInPlaylistAsync(playlist, pos, before, text).ConfigureAwait(false);
+            if (result == text)
+                ApplyMove(playlist, pos, before);
+            return result;
+        });
+    }
+
+    /// <summary>Muda a música de lugar na tela também, sem recarregar a playlist (mesma conta que o Spotify faz).</summary>
+    private void ApplyMove(string playlist, int from, int before)
+    {
+        if (_browse is not { Page: { } page } st || st.Uri != playlist)
+            return;
+        var items = BrowseLogic.ApplyMove(page.Items, from, before);
+        Show(st with { Page = page with { Items = items } });
+    }
+
+    // ------------------------------------------------------------------ Modo de seleção
+
+    private void ToggleSelected(BrowseState st, BrowseLayout layout, int row)
+    {
+        var items = BrowseLogic.Visible(st);
+        var index = layout.Start(Math.Clamp(st.PageIndex, 0, layout.Pages - 1)) + row;
+        if (index >= items.Count || items[index].Kind != "track")
+            return;
+        var set = new HashSet<string>(st.Selected ?? new HashSet<string>());
+        if (!set.Remove(items[index].Id))
+            set.Add(items[index].Id);
+        Show(st with { Selected = set });
+    }
+
+    private void EndSelection()
+    {
+        if (_browse is { Selecting: true } st)
+            Show(st with { Selected = null });
+    }
+
+    /// <summary>Toque no modo de seleção. Devolve falso para o que funciona igual (páginas, fechar).</summary>
+    private async Task<bool> OnSelectTapAsync(BrowseState st, BrowseLayout layout, BrowseHit hit, int arg)
+    {
+        var selected = BrowseLogic.Visible(st).Where(i => st.Selected!.Contains(i.Id)).Select(i => i.Id).Distinct().ToList();
+        switch (hit)
+        {
+            case BrowseHit.Back:
+                EndSelection();
+                return true;
+            case BrowseHit.Row:
+                ToggleSelected(st, layout, arg);
+                return true;
+            case BrowseHit.SelAll:
+                var all = BrowseLogic.Visible(st).Where(i => i.Kind == "track").Select(i => i.Id).ToHashSet();
+                Show(st with { Selected = all.IsSubsetOf(st.Selected!) ? new HashSet<string>() : all });
+                return true;
+            case BrowseHit.SelSave or BrowseHit.SelLike or BrowseHit.SelQueue or BrowseHit.SelRemove when selected.Count == 0:
+                ShowToast("Marque alguma música antes");
+                return true;
+            case BrowseHit.SelSave:
+                if (await RequireAccountAsync().ConfigureAwait(false))
+                    await OpenSaveManyAsync(selected, "De " + (st.Page?.Title ?? st.Title), st.Page?.ImageUrl ?? st.ImageUrl, () =>
+                    {
+                        EndSelection();
+                        return Task.CompletedTask;
+                    }).ConfigureAwait(false);
+                return true;
+            case BrowseHit.SelLike:
+                await RunOnceAsync(async () =>
+                {
+                    ShowToast(await Account.SetLikedManyAsync(selected, true).ConfigureAwait(false));
+                    EndSelection();
+                }).ConfigureAwait(false);
+                return true;
+            case BrowseHit.SelQueue:
+                await RunOnceAsync(async () =>
+                {
+                    ShowToast(await Account.AddManyToQueueAsync(selected).ConfigureAwait(false));
+                    EndSelection();
+                }).ConfigureAwait(false);
+                return true;
+            case BrowseHit.SelRemove when st.Editable:
+                // Tirar várias é difícil de desfazer: pede confirmação.
+                var name = st.Page?.Title ?? st.Title;
+                var n = selected.Count == 1 ? "1 música" : $"{selected.Count} músicas";
+                ShowItemSheet(new ActionSheetState($"Tirar {n}?", "De " + name, st.Page?.ImageUrl ?? st.ImageUrl, null,
+                [
+                    new("confirm", $"Tirar {n}", Glyph.Remove, false, "Some desta playlist"),
+                    new("cancel", "Cancelar", Glyph.Close, false, "Nada muda"),
+                ]), async key =>
+                {
+                    if (key != "confirm")
+                        return null;
+                    var result = await Account.RemoveManyFromPlaylistAsync(st.Uri, name, selected).ConfigureAwait(false);
+                    if (result?.Contains("tirada", StringComparison.Ordinal) == true)
+                    {
+                        RemoveFromView(selected.ToHashSet());
+                        EndSelection();
+                    }
+                    return result;
+                });
+                return true;
+        }
+        return false;
+    }
+
+    private void RemoveFromView(string uri) => RemoveFromView(new HashSet<string> { uri });
+
     /// <summary>A música saiu da playlist (ou das Curtidas): some da tela sem recarregar tudo.</summary>
-    private void RemoveFromView(string uri)
+    private void RemoveFromView(IReadOnlySet<string> uris)
     {
         if (_browse is not { Page: { } page } st)
             return;
-        var items = page.Items.Where(i => i.Id != uri).ToList();
+        var items = page.Items.Where(i => !uris.Contains(i.Id)).ToList();
         var page2 = page with { Items = items, Total = Math.Max(0, page.Total - (page.Items.Count - items.Count)) };
         var next = st with { Page = page2 };
         var layout = LayoutFor(next);

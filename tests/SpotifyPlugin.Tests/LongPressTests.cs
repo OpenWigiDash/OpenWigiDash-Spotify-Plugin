@@ -247,3 +247,69 @@ public class LongPressTests
         Assert.Equal(-1, l.HitTest((int)l.Close.X + 20, (int)l.Close.Y + 20, 1016));
     }
 }
+
+public class MoveAndSelectTests
+{
+    private static ListItem T(string id, int pos) => new(id, id, "", null, Kind: "track", Meta: new TrackMeta(new List<string> { "A" }, "Al", 1000, null, pos));
+
+
+    // Posições reais com um "buraco" (arquivo local na posição 2, que não aparece).
+    private static readonly List<ListItem> List = new() { T("a", 0), T("b", 1), T("c", 3), T("d", 4), T("e", 5) };
+
+    [Fact]
+    public void Mover_faz_a_mesma_conta_do_Spotify()
+    {
+        Check(4, 0, "dabce"); // d pro topo
+        Check(3, 1, "acbde"); // c sobe acima de b (passa por cima do buraco)
+        Check(1, 4, "acbde"); // b desce abaixo de c (antes da posição 3 + 1)
+        Check(0, 6, "bcdea"); // a pro fim
+        Check(3, 3, "abcde"); // no mesmo lugar: nada muda
+    }
+
+    private static void Check(int from, int before, string expected)
+    {
+        var moved = BrowseLogic.ApplyMove(List, from, before);
+        var ids = "";
+        var seen = new HashSet<int>();
+        foreach (var item in moved)
+        {
+            ids += item.Id;
+            Assert.True(seen.Add(item.Meta!.Position)); // posições não se repetem
+        }
+        Assert.Equal(expected, ids);
+    }
+
+    [Fact]
+    public void Barra_de_selecao_troca_os_botoes_e_so_mostra_Tirar_na_playlist_sua()
+    {
+        var page = new ContextPage("Playlist", "P", null, null, null, 5, List);
+        var st = new BrowseState("spotify:playlist:x", "P", null, page, null, Selected: new HashSet<string>(), Editable: false);
+        var size = new OpenWigi.Sdk.PixelSize(1016, 592);
+        var l = BrowseLayout.For(size, st, 5, false);
+        Assert.False(l.SelectBar.Any(b => b.Hit == BrowseHit.SelRemove));
+        var save = l.SelectBar.First(b => b.Hit == BrowseHit.SelSave).Rect;
+        Assert.Equal(BrowseHit.SelSave, l.HitTest((int)(save.X + save.Width / 2), (int)(save.Y + save.Height / 2), st).Hit);
+        // No lugar do botão verde não tem mais "tocar".
+        Assert.NotEqual(BrowseHit.Play, l.HitTest((int)(l.Play.X + 10), (int)(l.Play.Y + 10), st).Hit);
+        var cell = l.Cells[0];
+        Assert.Equal(BrowseHit.Row, l.HitTest((int)(cell.X + cell.Width / 2), (int)(cell.Y + cell.Height / 2), st).Hit);
+
+        var mine = st with { Editable = true };
+        Assert.True(BrowseLayout.For(size, mine, 5, false).SelectBar.Any(b => b.Hit == BrowseHit.SelRemove));
+        Assert.Equal(0, BrowseLayout.For(size, st with { Selected = null }, 5, false).SelectBar.Count);
+    }
+
+    [Fact]
+    public void Salvar_varias_so_adiciona_o_que_foi_marcado()
+    {
+        var targets = new[] { new SaveTarget("p1", "Um", "", null), new SaveTarget("p2", "Dois", "", null) };
+        var st = new SaveState(Guid.NewGuid(), "u1", "2 músicas", "", null, targets, new Dictionary<string, bool>(), new Dictionary<string, bool>(),
+            Uris: new List<string> { "u1", "u2" });
+        st = targets.Aggregate(st, (acc, t) => acc.WithHas(t.Id, false)).Toggle("p2");
+        Assert.True(st.Many);
+        var changes = st.Changes();
+        Assert.Equal(1, changes.Count);
+        Assert.Equal("p2", changes[0].Target.Id);
+        Assert.True(changes[0].Add);
+    }
+}

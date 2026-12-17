@@ -16,15 +16,22 @@ public enum BrowseMode { List, Compact, Grid }
 
 public enum BrowseMenu { None, Sort, Filter, View }
 
-public enum BrowseHit { None, Back, Close, Play, Shuffle, Locate, Sort, Filter, View, Row, Prev, Next, PageNum, MenuItem, MenuOutside }
+public enum BrowseHit
+{
+    None, Back, Close, Play, Shuffle, Locate, Sort, Filter, View, Row, Prev, Next, PageNum, MenuItem, MenuOutside,
+    SelAll, SelSave, SelLike, SelQueue, SelRemove, // barra do modo de seleção
+}
 
 public sealed record BrowseOption(string Key, string Label, string? Detail = null, bool Selected = false);
 
 /// <summary>O que está aberto na tela. <see cref="Page"/> nulo = carregando.</summary>
 public sealed record BrowseState(string Uri, string Title, string? ImageUrl, ContextPage? Page, string? Error,
     BrowseSort Sort = BrowseSort.Custom, bool Descending = false, string? Filter = null, BrowseMode Mode = BrowseMode.List,
-    int PageIndex = 0, BrowseMenu Menu = BrowseMenu.None)
+    int PageIndex = 0, BrowseMenu Menu = BrowseMenu.None, IReadOnlySet<string>? Selected = null, bool Editable = false)
 {
+    /// <summary>Modo de seleção: tocar numa linha marca ou desmarca, e a barra no lugar dos botões age em todas.</summary>
+    public bool Selecting => Selected is not null;
+
     public bool Artist => Page?.Artist ?? Uri.Contains(":artist:", StringComparison.Ordinal);
     public bool Album => Uri.Contains(":album:", StringComparison.Ordinal);
     public bool Liked => SpotifyAccount.IsLiked(Uri);
@@ -36,6 +43,28 @@ public sealed record BrowseFrame(BrowseState State, string? CurrentUri, bool Con
 
 public static class BrowseLogic
 {
+    /// <summary>
+    /// Nova ordem depois de mover a música da posição <paramref name="from"/> para antes de <paramref name="before"/>
+    /// (posições reais da playlist, como o Spotify conta).
+    /// </summary>
+    public static List<ListItem> ApplyMove(IEnumerable<ListItem> items, int from, int before)
+    {
+        int Shift(int x)
+        {
+            if (x == from)
+                return before > from ? before - 1 : before;
+            if (before < from && x >= before && x < from)
+                return x + 1;
+            if (before > from && x > from && x < before)
+                return x - 1;
+            return x;
+        }
+        return items
+            .Select(i => i.Meta is { } m ? i with { Meta = m with { Position = Shift(m.Position) } } : i)
+            .OrderBy(i => i.Meta?.Position ?? 0)
+            .ToList();
+    }
+
     private static readonly StringComparer Text = StringComparer.Create(new CultureInfo("pt-BR"), CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace);
 
     private static readonly object Gate = new();
@@ -230,6 +259,8 @@ public sealed class BrowseLayout
     public RectangleF Menu { get; private init; }
     public float FooterTop { get; private init; }
     public IReadOnlyList<RectangleF> MenuRows { get; private init; } = [];
+    public IReadOnlyList<(RectangleF Rect, BrowseHit Hit, string Label)> SelectBar { get; private init; } = [];
+    public RectangleF SelectCount { get; private init; }
 
     public int Start(int page) => page <= 0 ? 0 : FirstPage + (page - 1) * PerPage;
 
@@ -325,8 +356,32 @@ public sealed class BrowseLayout
                 menuRows.Add(new RectangleF(mx + 6 * s, my + 6 * s + i * rh, mw - 12 * s, rh));
         }
 
+        // Modo de seleção: no lugar do botão verde, ordenar e filtrar, a contagem e os botões que agem nas marcadas.
+        var selectBar = new List<(RectangleF, BrowseHit, string)>();
+        var selectCount = RectangleF.Empty;
+        if (st.Selecting)
+        {
+            var chips = new List<(BrowseHit, string, float)>
+            {
+                (BrowseHit.SelAll, "Marcar todas", 150), (BrowseHit.SelSave, "Salvar em", 128), (BrowseHit.SelLike, "Curtir", 104),
+                (BrowseHit.SelQueue, "Na fila", 110),
+            };
+            if (st.Editable)
+                chips.Add((BrowseHit.SelRemove, "Tirar daqui", 136));
+            var cx = w - pad;
+            for (var i = chips.Count - 1; i >= 0; i--)
+            {
+                var cw = chips[i].Item3 * s;
+                cx -= cw;
+                selectBar.Insert(0, (new RectangleF(cx, ay + 6 * s, cw, 40 * s), chips[i].Item1, chips[i].Item2));
+                cx -= 10 * s;
+            }
+            selectCount = RectangleF.FromLTRB(pad, ay, cx, ay + 52 * s);
+        }
+
         return new BrowseLayout
         {
+            SelectBar = selectBar, SelectCount = selectCount,
             S = s, Pad = pad, Header = header, Back = back, Close = close,
             TopTitle = RectangleF.FromLTRB(back.Right + 14 * s, back.Y, close.Left - 14 * s, back.Bottom),
             Cover = cover, HeaderText = headerText, Play = play, Shuffle = shuffle, Locate = locateRect,
@@ -348,12 +403,24 @@ public sealed class BrowseLayout
         var slack = 8 * S;
         if (Grow(Back, slack).Contains(x, y)) return (BrowseHit.Back, -1);
         if (Grow(Close, slack).Contains(x, y)) return (BrowseHit.Close, -1);
+        if (st.Selecting)
+        {
+            foreach (var (rect, hit, _) in SelectBar)
+                if (Grow(rect, slack / 2).Contains(x, y))
+                    return (hit, -1);
+            return RowsAndFooter(x, y);
+        }
         if (Grow(Play, slack).Contains(x, y)) return (BrowseHit.Play, -1);
         if (Grow(Shuffle, slack).Contains(x, y)) return (BrowseHit.Shuffle, -1);
         if (!Locate.IsEmpty && Grow(Locate, slack / 2).Contains(x, y)) return (BrowseHit.Locate, -1);
         if (Grow(Sort, slack / 2).Contains(x, y)) return (BrowseHit.Sort, -1);
         if (Grow(Filter, slack / 2).Contains(x, y)) return (BrowseHit.Filter, -1);
         if (Grow(View, slack / 2).Contains(x, y)) return (BrowseHit.View, -1);
+        return RowsAndFooter(x, y);
+    }
+
+    private (BrowseHit Hit, int Arg) RowsAndFooter(int x, int y)
+    {
         for (var i = 0; i < Cells.Count; i++)
             if (Cells[i].Contains(x, y))
                 return (BrowseHit.Row, i);
@@ -474,39 +541,62 @@ public static partial class Renderer
             DrawText(g, page?.Title ?? st.Title, topFont, Text, l.TopTitle, vcenter: true);
         }
 
-        // Botão verde, aleatório, "tocando agora" e os botões de ordenar, filtrar e exibir.
-        DrawPlayBadge(g, l.Play, f.ContextPlaying && !f.Paused, f.Pressed == BrowseHit.Play);
-        if (f.Pressed == BrowseHit.Shuffle)
-            using (var p = new SolidBrush(Color.FromArgb(50, 255, 255, 255)))
-                g.FillEllipse(p, Inset(l.Shuffle, -0.15f));
-        DrawGlyph(g, Glyph.Shuffle, Inset(l.Shuffle, 0.1f), f.Shuffle ? Accent : Muted);
-        if (f.Shuffle)
-            using (var dot = new SolidBrush(Accent))
-                g.FillEllipse(dot, l.Shuffle.X + l.Shuffle.Width / 2 - 2.5f * s, l.Shuffle.Bottom + 1 * s, 5 * s, 5 * s);
-
-        using var chipFont = Font(theme, 14 * s, bold: true);
-        if (!l.Locate.IsEmpty)
+        if (st.Selecting)
         {
-            DrawChip(g, l.Locate, f.Pressed == BrowseHit.Locate, false, s);
-            DrawBars(g, new RectangleF(l.Locate.X + 12 * s, l.Locate.Y + 9 * s, 14 * s, 14 * s), true);
-            DrawText(g, "Tocando agora", chipFont, Accent, RectangleF.FromLTRB(l.Locate.X + 32 * s, l.Locate.Y, l.Locate.Right - 8 * s, l.Locate.Bottom), vcenter: true);
+            // Modo de seleção: quantas marcadas e os botões que agem nelas.
+            using var countFont = Font(theme, 22 * s, bold: true);
+            var n = st.Selected!.Count;
+            DrawText(g, n == 0 ? "Toque nas músicas" : n == 1 ? "1 selecionada" : $"{n} selecionadas", countFont, Text, l.SelectCount, vcenter: true);
+            using var selFont = Font(theme, 15 * s, bold: true);
+            foreach (var (rect, hit, label) in l.SelectBar)
+            {
+                var enabled = hit == BrowseHit.SelAll || n > 0;
+                var danger = hit == BrowseHit.SelRemove;
+                var fill = f.Pressed == hit ? Color.FromArgb(90, 255, 255, 255)
+                    : hit == BrowseHit.SelSave && enabled ? Accent : Color.FromArgb(enabled ? 34 : 14, 255, 255, 255);
+                using (var b = new SolidBrush(fill))
+                    FillRound(g, b, rect, rect.Height / 2);
+                var color = !enabled ? Color.FromArgb(90, 255, 255, 255) : hit == BrowseHit.SelSave ? Background
+                    : danger ? Color.FromArgb(255, 160, 80) : Text;
+                DrawText(g, label, selFont, color, rect, center: true, vcenter: true);
+            }
         }
-        var sortText = BrowseLogic.SortLabel(st, st.Sort) + (st.Sort == BrowseSort.Custom ? "" : st.Descending ? " ↓" : " ↑");
-        DrawChip(g, l.Sort, f.Pressed == BrowseHit.Sort || st.Menu == BrowseMenu.Sort, false, s);
-        DrawSortIcon(g, new RectangleF(l.Sort.X + 11 * s, l.Sort.Y + 9 * s, 14 * s, 14 * s), Text);
-        DrawText(g, sortText, chipFont, Text, RectangleF.FromLTRB(l.Sort.X + 32 * s, l.Sort.Y, l.Sort.Right - 26 * s, l.Sort.Bottom), vcenter: true);
-        DrawCaret(g, l.Sort, Text, s);
+        else
+        {
+            // Botão verde, aleatório, "tocando agora" e os botões de ordenar, filtrar e exibir.
+            DrawPlayBadge(g, l.Play, f.ContextPlaying && !f.Paused, f.Pressed == BrowseHit.Play);
+            if (f.Pressed == BrowseHit.Shuffle)
+                using (var p = new SolidBrush(Color.FromArgb(50, 255, 255, 255)))
+                    g.FillEllipse(p, Inset(l.Shuffle, -0.15f));
+            DrawGlyph(g, Glyph.Shuffle, Inset(l.Shuffle, 0.1f), f.Shuffle ? Accent : Muted);
+            if (f.Shuffle)
+                using (var dot = new SolidBrush(Accent))
+                    g.FillEllipse(dot, l.Shuffle.X + l.Shuffle.Width / 2 - 2.5f * s, l.Shuffle.Bottom + 1 * s, 5 * s, 5 * s);
 
-        var filtered = st.Filter is not null;
-        DrawChip(g, l.Filter, f.Pressed == BrowseHit.Filter || st.Menu == BrowseMenu.Filter, filtered, s);
-        var filterColor = filtered ? Background : Text;
-        DrawFunnel(g, new RectangleF(l.Filter.X + 11 * s, l.Filter.Y + 9 * s, 14 * s, 14 * s), filterColor);
-        DrawText(g, BrowseLogic.FilterLabel(st), chipFont, filterColor, RectangleF.FromLTRB(l.Filter.X + 32 * s, l.Filter.Y, l.Filter.Right - 26 * s, l.Filter.Bottom), vcenter: true);
-        DrawCaret(g, l.Filter, filterColor, s);
+            using var chipFont = Font(theme, 14 * s, bold: true);
+            if (!l.Locate.IsEmpty)
+            {
+                DrawChip(g, l.Locate, f.Pressed == BrowseHit.Locate, false, s);
+                DrawBars(g, new RectangleF(l.Locate.X + 12 * s, l.Locate.Y + 9 * s, 14 * s, 14 * s), true);
+                DrawText(g, "Tocando agora", chipFont, Accent, RectangleF.FromLTRB(l.Locate.X + 32 * s, l.Locate.Y, l.Locate.Right - 8 * s, l.Locate.Bottom), vcenter: true);
+            }
+            var sortText = BrowseLogic.SortLabel(st, st.Sort) + (st.Sort == BrowseSort.Custom ? "" : st.Descending ? " ↓" : " ↑");
+            DrawChip(g, l.Sort, f.Pressed == BrowseHit.Sort || st.Menu == BrowseMenu.Sort, false, s);
+            DrawSortIcon(g, new RectangleF(l.Sort.X + 11 * s, l.Sort.Y + 9 * s, 14 * s, 14 * s), Text);
+            DrawText(g, sortText, chipFont, Text, RectangleF.FromLTRB(l.Sort.X + 32 * s, l.Sort.Y, l.Sort.Right - 26 * s, l.Sort.Bottom), vcenter: true);
+            DrawCaret(g, l.Sort, Text, s);
 
-        DrawChip(g, l.View, f.Pressed == BrowseHit.View || st.Menu == BrowseMenu.View, false, s);
-        DrawModeIcon(g, new RectangleF(l.View.X + 10 * s, l.View.Y + 8 * s, 16 * s, 16 * s), st.Mode, Text, s);
-        DrawCaret(g, l.View, Text, s);
+            var filtered = st.Filter is not null;
+            DrawChip(g, l.Filter, f.Pressed == BrowseHit.Filter || st.Menu == BrowseMenu.Filter, filtered, s);
+            var filterColor = filtered ? Background : Text;
+            DrawFunnel(g, new RectangleF(l.Filter.X + 11 * s, l.Filter.Y + 9 * s, 14 * s, 14 * s), filterColor);
+            DrawText(g, BrowseLogic.FilterLabel(st), chipFont, filterColor, RectangleF.FromLTRB(l.Filter.X + 32 * s, l.Filter.Y, l.Filter.Right - 26 * s, l.Filter.Bottom), vcenter: true);
+            DrawCaret(g, l.Filter, filterColor, s);
+
+            DrawChip(g, l.View, f.Pressed == BrowseHit.View || st.Menu == BrowseMenu.View, false, s);
+            DrawModeIcon(g, new RectangleF(l.View.X + 10 * s, l.View.Y + 8 * s, 16 * s, 16 * s), st.Mode, Text, s);
+            DrawCaret(g, l.View, Text, s);
+        }
 
         using var rowFont = Font(theme, 16 * s);
         using var subFont = Font(theme, 13.5f * s);
@@ -602,14 +692,38 @@ public static partial class Renderer
         return new Cols(num, coverW, text, titleW, artistX, artistW, albumX, albumW, dur);
     }
 
+    /// <summary>Círculo de seleção: verde com o "✓" quando marcada, só o contorno quando não.</summary>
+    private static void DrawCheck(Graphics g, RectangleF r, bool on, float s)
+    {
+        if (on)
+        {
+            using var green = new SolidBrush(Accent);
+            g.FillEllipse(green, r);
+            using var pen = new Pen(Background, Math.Max(2, r.Width * 0.12f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+            g.DrawLines(pen, [new PointF(r.X + r.Width * 0.27f, r.Y + r.Height * 0.52f), new PointF(r.X + r.Width * 0.44f, r.Y + r.Height * 0.68f),
+                new PointF(r.X + r.Width * 0.74f, r.Y + r.Height * 0.36f)]);
+        }
+        else
+        {
+            using var ring = new Pen(Color.FromArgb(200, 255, 255, 255), Math.Max(1.5f, 2 * s));
+            g.DrawEllipse(ring, r);
+        }
+    }
+
     private static void DrawRow(Graphics g, RectangleF r, ListItem item, int index, bool active, bool pressed, BrowseFrame f,
         BrowseState st, Cols c, Font rowFont, Font subFont, float s)
     {
-        if (pressed)
-            using (var b = new SolidBrush(Color.FromArgb(40, 255, 255, 255)))
+        var selected = st.Selected?.Contains(item.Id) == true;
+        if (pressed || selected)
+            using (var b = new SolidBrush(Color.FromArgb(selected ? 30 : 40, selected ? 30 : 255, selected ? 215 : 255, selected ? 96 : 255)))
                 FillRound(g, b, r, 6 * s);
         var title = active ? Accent : Text;
-        if (c.Num > 0)
+        if (st.Selecting && c.Num > 0)
+        {
+            var d = Math.Min(r.Height * 0.5f, 24 * s);
+            DrawCheck(g, new RectangleF(r.X + c.Num - 10 * s - d, r.Y + (r.Height - d) / 2, d, d), selected, s);
+        }
+        else if (c.Num > 0)
         {
             var numBox = new RectangleF(r.X, r.Y, c.Num - 10 * s, r.Height);
             if (active && f.ContextPlaying && !f.Paused)
@@ -657,8 +771,10 @@ public static partial class Renderer
     private static void DrawTile(Graphics g, WidgetTheme theme, RectangleF r, ListItem item, bool active, bool pressed, BrowseFrame f,
         BrowseState st, float s)
     {
-        using (var card = new SolidBrush(pressed ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(16, 255, 255, 255)))
+        var selected = st.Selected?.Contains(item.Id) == true;
+        using (var card = new SolidBrush(pressed ? Color.FromArgb(60, 255, 255, 255) : selected ? Color.FromArgb(50, 30, 215, 96) : Color.FromArgb(16, 255, 255, 255)))
             FillRound(g, card, r, 8 * s);
+
         var side = r.Width - 20 * s;
         var box = new RectangleF(r.X + 10 * s, r.Y + 10 * s, side, Math.Min(side, r.Height - 52 * s));
         box.Width = box.Height;
@@ -675,6 +791,14 @@ public static partial class Renderer
         DrawText(g, item.Title, titleFont, active ? Accent : Text, tx);
         var sub = item.Meta is { Artists.Count: > 0 } m && !st.Artist ? string.Join(", ", m.Artists) : item.Subtitle;
         DrawText(g, sub, subFont, Muted, new RectangleF(tx.X, tx.Bottom - 2, tx.Width, subFont.Height + 2));
+        if (st.Selecting)
+        {
+            // Por cima da capa, no canto, com uma sombra para aparecer em capa clara.
+            var check = new RectangleF(r.Right - 40 * s, r.Y + 14 * s, 28 * s, 28 * s);
+            using (var shade = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
+                g.FillEllipse(shade, Inset(check, -0.12f));
+            DrawCheck(g, check, selected, s);
+        }
     }
 
     private static void DrawMenu(Graphics g, WidgetTheme theme, BrowseLayout l, IReadOnlyList<BrowseOption> options, BrowseFrame f, float s)

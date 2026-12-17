@@ -36,6 +36,11 @@ tocar em seguida (fila), curtir ou tirar das Curtidas, salvar em outra playlist,
 ou colaborativas), ver a letra (página por página), ir para o artista, ir para o álbum e copiar o link. Num álbum ou
 playlist da página do artista: tocar, tocar aleatório, abrir e copiar o link. Fechar o menu volta para a lista.
 
+Nas suas playlists (ou colaborativas), o menu também tem **Mover na playlist**: pro topo, subir uma, descer uma ou
+pro fim (só com a ordem da playlist, sem ordenar nem filtrar). E **Selecionar várias**: tocar nas linhas marca e
+desmarca, e a barra no alto age em todas de uma vez: marcar todas, salvar em (as que já estão não repetem), curtir,
+pôr na fila e tirar daqui (pede confirmação). Voltar sai da seleção.
+
 ## Conta do Spotify
 
 Sem conta, o plugin já mostra e controla o Spotify deste PC pela mídia do Windows (tocar, pausar, pular, barra de
