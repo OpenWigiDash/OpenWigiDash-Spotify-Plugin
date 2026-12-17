@@ -351,7 +351,9 @@ public static partial class Renderer
         using var g = Setup(bmp);
         var w = size.Width;
         var h = size.Height;
-        g.Clear(pressed ? Color.FromArgb(48, 48, 48) : Card);
+        var background = pressed ? Color.FromArgb(48, 48, 48) : Card;
+        g.Clear(background);
+        DrawBackdrop(g, size, background);
         var active = !string.IsNullOrEmpty(name);
         var glyph = active ? DeviceGlyph(kind) : Glyph.Devices;
         var color = active ? Accent : Text;
@@ -541,6 +543,7 @@ public static partial class Renderer
         var w = size.Width;
         var h = size.Height;
         g.Clear(Card);
+        DrawBackdrop(g, size, Card);
         var s = Math.Min(w, h) / 143f;
         var wide = w >= h * 1.5f;
         var mini = h < 100;
@@ -720,7 +723,9 @@ public static partial class Renderer
         using var g = Setup(bmp);
         var w = size.Width;
         var h = size.Height;
-        g.Clear(active ? Color.FromArgb(22, 60, 36) : Card);
+        var background = active ? Color.FromArgb(22, 60, 36) : Card;
+        g.Clear(background);
+        DrawBackdrop(g, size, background);
 
         var mini = h < 100;
         var wide = w >= h * 1.8;
@@ -753,6 +758,43 @@ public static partial class Renderer
                 DrawText(g, detail, f2, Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
         }
         return ToFrame(bmp);
+    }
+
+    /// <summary>
+    /// Fundo dos tiles de botão: o símbolo do Spotify grande no canto de baixo, saindo do tile, um tom acima do fundo
+    /// (o mesmo padrão do OBS e do Discord). Marca o tile como do Spotify sem brigar com o ícone e o texto.
+    /// </summary>
+    internal static void DrawBackdrop(Graphics g, PixelSize size, Color background)
+    {
+        var side = size.Height * 1.25f;
+        var box = new RectangleF(size.Width - side * 0.64f, size.Height - side * 0.7f, side, side);
+        DrawSpotifyLogo(g, box, Mix(background, Color.White, 0.075f), background);
+    }
+
+    /// <summary>Símbolo do Spotify: círculo cheio com as três ondas cortadas na cor <paramref name="cut"/>.</summary>
+    internal static void DrawSpotifyLogo(Graphics g, RectangleF box, Color color, Color cut)
+    {
+        var d = Math.Min(box.Width, box.Height);
+        using (var fill = new SolidBrush(color))
+            g.FillEllipse(fill, box.X, box.Y, d, d);
+        // Cada onda: topo do arco (y), largura, espessura e quanto ela curva, tudo em fração do diâmetro.
+        ReadOnlySpan<(float Top, float Width, float Thick, float Bulge)> waves =
+        [
+            (0.30f, 0.62f, 0.095f, 0.085f),
+            (0.48f, 0.54f, 0.080f, 0.070f),
+            (0.645f, 0.44f, 0.066f, 0.055f),
+        ];
+        foreach (var (top, width, thick, bulge) in waves)
+        {
+            var c = width * d;
+            var h = bulge * d;
+            var r = (c * c / 4 + h * h) / (2 * h);
+            var cx = box.X + d * 0.5f;
+            var cy = box.Y + top * d + r;
+            var half = (float)(Math.Asin(c / 2 / r) * 180 / Math.PI);
+            using var pen = new Pen(cut, thick * d) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(pen, cx - r, cy - r, 2 * r, 2 * r, 270 - half, 2 * half);
+        }
     }
 
     // ------------------------------------------------------------------ Ícones
@@ -1047,13 +1089,20 @@ public static partial class Renderer
         g.Restore(state);
     }
 
+    /// <summary>
+    /// Texto com antialias sem encaixe na grade de pixels: o GridFit puxava cada letra para o pixel inteiro, com
+    /// espaços desiguais ("M C", "Exu  do") e hastes quadradas que no painel pareciam pixeladas. ClearType ficou de
+    /// fora porque pinta franjas coloridas, e a tela do WigiDash não tem a ordem de subpixel do monitor.
+    /// </summary>
+    internal const TextRenderingHint TextHint = TextRenderingHint.AntiAlias;
+
     private static Graphics Setup(Bitmap bmp)
     {
         var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.TextRenderingHint = TextHint;
         return g;
     }
 

@@ -71,7 +71,15 @@ public sealed class LyricsPageLayout
     public float FontPx => 23 * S;
 
     private static readonly Lock MeasureGate = new();
-    private static readonly Graphics Measure = Graphics.FromImage(new Bitmap(1, 1));
+    private static readonly Graphics Measure = MeasureGraphics();
+
+    // Mede com o mesmo modo de texto do desenho, senão a quebra das linhas da letra não bate com o que aparece.
+    private static Graphics MeasureGraphics()
+    {
+        var g = Graphics.FromImage(new Bitmap(1, 1));
+        g.TextRenderingHint = Renderer.TextHint;
+        return g;
+    }
     private static (string Key, IReadOnlyList<string> Lines) _wrapped = ("", []);
 
     /// <summary>Linhas da letra como aparecem: linha longa quebra em duas (em vez de cortar com "…").</summary>

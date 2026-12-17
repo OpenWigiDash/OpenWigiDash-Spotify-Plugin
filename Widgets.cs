@@ -580,6 +580,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     {
         var now = Context.Host.Time.GetUtcNow();
         var render = false;
+        // Guarda o volume do app enquanto não está mudo, para o toque no alto-falante voltar a ele.
+        if (Account.Player is { SupportsVolume: true, VolumePercent: int appVolume and > 0 } p && (p.IsLocal || p.DeviceType == "Computer"))
+            _volumeBeforeMute = appVolume;
         if (now - _lastVolume >= TimeSpan.FromSeconds(1))
         {
             _lastVolume = now;
@@ -622,7 +625,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         var lyrics = _showLyrics && np.HasSession ? Lyrics.Shared.For(np) : null;
         var player = Account.Player;
         var volume = remote is null
-            ? SpotifyVolume.Current
+            ? LocalVolume(SpotifyVolume.Current, player)
             : new VolumeState(remote.SupportsVolume && remote.VolumePercent is { } v ? v / 100f : null, false);
         var view = new PlayerView(np, now, volume, _pressed, _showLyrics, lyrics, Account.Track?.Liked, Account.Connected, _fullscreen,
             Toast, player?.Shuffle, player?.Repeat, remote?.DeviceName);
@@ -763,13 +766,38 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             return;
         }
         await Task.Run(() => SpotifyVolume.SetLevel(MathF.Round(fraction * 100) / 100)).ConfigureAwait(false);
+        // Mexer na barra com o app mudo também solta o mudo do app, senão a barra anda e continua sem som.
+        if (fraction > 0 && AppMuted(Account.Player))
+            ShowToast(await Account.SetVolumeAsync(_volumeBeforeMute > 0 ? _volumeBeforeMute : 50).ConfigureAwait(false));
         Context.RequestRender();
     }
+
+    /// <summary>
+    /// O mudo do próprio app do Spotify (o alto-falante dele) não passa pelo mixer do Windows: o app só zera o volume
+    /// dele, e a conta conta isso em <c>volume_percent</c>. Com o Spotify deste PC em 0 na conta, o Dash mostra mudo
+    /// também, junto com o mudo do mixer.
+    /// </summary>
+    public static VolumeState LocalVolume(VolumeState mixer, PlayerState? player) =>
+        AppMuted(player) ? mixer with { Muted = true } : mixer;
+
+    /// <summary>O Spotify deste PC está com o volume do app em 0 (mudo pelo próprio app).</summary>
+    public static bool AppMuted(PlayerState? player) =>
+        player is { SupportsVolume: true, VolumePercent: 0 } && (player.IsLocal || player.DeviceType == "Computer");
 
     private async Task ToggleMuteAsync(bool remote)
     {
         if (!remote)
         {
+            var player = Account.Player;
+            if (AppMuted(player))
+            {
+                // Mudo veio do app: desfaz pelo app (o volume de antes) e solta o mixer se ele também estava mudo.
+                ShowToast(await Account.SetVolumeAsync(_volumeBeforeMute > 0 ? _volumeBeforeMute : 50).ConfigureAwait(false));
+                if (SpotifyVolume.Current.Muted)
+                    await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+                Context.RequestRender();
+                return;
+            }
             await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
             Context.RequestRender();
             return;

@@ -453,3 +453,44 @@ public class QueueAndDevicesScreenTests
         Assert.Equal(592, Renderer.RenderBrowse(Full, new OpenWigi.Sdk.WidgetTheme(), new BrowseFrame(devices, null, true, true, false, BrowseHit.None, -1, null)).Size.Height);
     }
 }
+
+public class ButtonThemeAndMuteTests
+{
+    private static int Gray(WidgetFrame f, int x, int y) => f.Pixels.Span[y * f.Stride + x * 4 + 1];
+
+    [Fact]
+    public void Buttons_carry_the_Spotify_symbol_in_the_corner()
+    {
+        var size = new PixelSize(198, 143);
+        var theme = new OpenWigi.Sdk.WidgetTheme();
+        var frames = new List<WidgetFrame>
+        {
+            Renderer.RenderButton(size, theme, Glyph.Next, "Próxima", null, false),
+            Renderer.RenderDeviceCard(size, theme, "Smartphone", "iPhone", true, false),
+            Renderer.RenderQr(size, theme, null, "Jam", null, null),
+        };
+        foreach (var f in frames)
+        {
+            Assert.Equal(Renderer.Card.G, Gray(f, 2, 2)); // canto de cima à esquerda: só o fundo
+            var logo = Gray(f, 194, 40); // dentro do símbolo, acima da primeira onda
+            Assert.InRange(logo, Renderer.Card.G + 10, Renderer.Card.G + 30); // um tom acima, sem brigar com o ícone
+        }
+    }
+
+    private static PlayerState Player(string type, bool local, int? volume) =>
+        new("id", "PC", type, local, true, false, "off", volume, true, TimeSpan.Zero, DateTimeOffset.UtcNow, null, null);
+
+    [Fact]
+    public void Muting_in_the_Spotify_app_shows_muted_on_the_Dash()
+    {
+        var mixer = new VolumeState(0.8f, false);
+        Assert.True(NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 0)).Muted);
+        Assert.Equal(0.8f, NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 0)).Level);
+        Assert.False(NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 35)).Muted);
+        // Celular em 0 não é o Spotify deste PC.
+        Assert.False(NowPlayingInstance.LocalVolume(mixer, Player("Smartphone", false, 0)).Muted);
+        Assert.False(NowPlayingInstance.LocalVolume(mixer, null).Muted);
+        // Mudo do mixer continua valendo.
+        Assert.True(NowPlayingInstance.LocalVolume(mixer with { Muted = true }, Player("Computer", true, 35)).Muted);
+    }
+}
