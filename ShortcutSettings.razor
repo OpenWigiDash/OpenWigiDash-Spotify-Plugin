@@ -1,0 +1,194 @@
+@inherits WidgetSettingsComponent<ShortcutInstance>
+@implements IDisposable
+
+@* Escolha do atalho: uma das suas playlists, um artista que você segue ou qualquer link do Spotify colado. *@
+<MudStack Spacing="2">
+    @if (!Account.Connected)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">
+            Conecte a conta do Spotify na página do plugin (Loja de plugins → Spotify) para escolher e tocar atalhos.
+        </MudAlert>
+    }
+    else
+    {
+        @if (Instance.Options.Uri is not null)
+        {
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                @if (Instance.Options.ImageUrl is { } img)
+                {
+                    <MudAvatar Rounded="true" Size="Size.Large"><MudImage Src="@img" /></MudAvatar>
+                }
+                <div>
+                    <MudText Typo="Typo.subtitle1"><b>@Instance.Options.Title</b></MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">@Instance.Options.Subtitle</MudText>
+                </div>
+            </MudStack>
+        }
+        else
+        {
+            <MudText Typo="Typo.body2" Color="Color.Secondary">Nada escolhido ainda. Toque num item da lista.</MudText>
+        }
+
+        <MudSwitch T="bool" Value="Instance.Options.Shuffle" ValueChanged="SetShuffle" Color="Color.Primary">
+            Tocar em ordem aleatória
+        </MudSwitch>
+
+        <MudTabs Elevation="0" Rounded="true" TabPanelsClass="pt-2">
+            <MudTabPanel Text="Minhas playlists">
+                <MudTextField T="string" @bind-Value="_filter" Immediate="true" Label="Buscar" Variant="Variant.Outlined"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="max-width: 320px" />
+                @ItemList(Filter(_playlists), _loadingPlaylists)
+            </MudTabPanel>
+            <MudTabPanel Text="Artistas que sigo">
+                <MudTextField T="string" @bind-Value="_filter" Immediate="true" Label="Buscar" Variant="Variant.Outlined"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="max-width: 320px" />
+                @ItemList(Filter(_artists), _loadingArtists)
+            </MudTabPanel>
+            <MudTabPanel Text="Colar link">
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    No Spotify, clique nos três pontinhos de uma playlist, álbum, artista ou música → Compartilhar →
+                    Copiar link. Cole aqui:
+                </MudText>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                    <MudTextField T="string" @bind-Value="_link" Immediate="true" Label="Link do Spotify" Variant="Variant.Outlined"
+                                  Placeholder="https://open.spotify.com/playlist/..." Style="min-width: 360px" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@((SpotifyAccount.ParseLink(_link ?? "") is null && !SpotifyAccount.IsShortLink(_link ?? "")) || _resolving)"
+                               OnClick="UseLink">
+                        @(_resolving ? "Buscando..." : "Usar")
+                    </MudButton>
+                </MudStack>
+            </MudTabPanel>
+        </MudTabs>
+    }
+    @if (_error is not null)
+    {
+        <MudText Typo="Typo.caption" Color="Color.Error">@_error</MudText>
+    }
+</MudStack>
+
+@code {
+    private SpotifyAccount Account => SpotifyAccount.Shared;
+    private IReadOnlyList<ListItem> _playlists = [];
+    private IReadOnlyList<ListItem> _artists = [];
+    private bool _loadingPlaylists = true;
+    private bool _loadingArtists = true;
+    private bool _resolving;
+    private string _filter = "";
+    private string? _link;
+    private string? _error;
+
+    private RenderFragment ItemList(IEnumerable<ListItem> items, bool loading) => __builder =>
+    {
+        if (loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="my-2" />
+            return;
+        }
+        <MudList T="string" Dense="true" Style="max-height: 340px; overflow-y: auto">
+            @foreach (var item in items)
+            {
+                var chosen = item.Kind == Instance.Options.Uri;
+                <MudListItem T="string" Value="@item.Id" OnClick="@(() => Choose(item))" Style="@(chosen ? "background: rgba(30,215,96,.15)" : null)">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudAvatar Rounded="@(item.Subtitle != "Artista")" Size="Size.Medium">
+                            @if (item.ImageUrl is { } src)
+                            {
+                                <MudImage Src="@src" />
+                            }
+                            else
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.MusicNote" />
+                            }
+                        </MudAvatar>
+                        <div>
+                            <MudText Typo="Typo.body1">@item.Title</MudText>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">@item.Subtitle</MudText>
+                        </div>
+                    </MudStack>
+                </MudListItem>
+            }
+        </MudList>
+    };
+
+    private IEnumerable<ListItem> Filter(IReadOnlyList<ListItem> items) => string.IsNullOrWhiteSpace(_filter)
+        ? items
+        : items.Where(i => i.Title.Contains(_filter.Trim(), StringComparison.CurrentCultureIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        Account.Changed += OnChanged;
+        if (!Account.Connected)
+            return;
+        var playlists = LoadAsync(() => Account.GetPlaylistsAsync(editableOnly: false), r => { _playlists = r; _loadingPlaylists = false; });
+        var artists = LoadAsync(Account.GetFollowedArtistsAsync, r => { _artists = r; _loadingArtists = false; });
+        await Task.WhenAll(playlists, artists);
+    }
+
+    private async Task LoadAsync(Func<Task<IReadOnlyList<ListItem>>> load, Action<IReadOnlyList<ListItem>> done)
+    {
+        try
+        {
+            done(await Task.Run(load));
+        }
+        catch (Exception ex)
+        {
+            done([]);
+            _error = ex.Message;
+        }
+        StateHasChanged();
+    }
+
+    private async Task Choose(ListItem item)
+    {
+        _error = null;
+        await Instance.SaveAsync(Instance.Options with
+        {
+            Uri = item.Kind,
+            Title = item.Title,
+            Subtitle = item.Subtitle,
+            // a lista traz a capa pequena; para o widget, a maior
+            ImageUrl = item.ImageUrl,
+        });
+        // Busca a capa maior em segundo plano (o atalho grande fica nítido).
+        try
+        {
+            if (item.Kind is { } uri && await Task.Run(() => Account.ResolveAsync(uri)) is { } full && Instance.Options.Uri == uri)
+                await Instance.SaveAsync(Instance.Options with { ImageUrl = full.ImageUrl ?? item.ImageUrl, Subtitle = full.Subtitle });
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task UseLink()
+    {
+        _error = null;
+        _resolving = true;
+        var uri = await SpotifyAccount.ParseLinkAsync(_link ?? "");
+        if (uri is null)
+        {
+            _error = "Esse link não é de playlist, álbum, artista ou música.";
+            _resolving = false;
+            return;
+        }
+        try
+        {
+            var item = await Task.Run(() => Account.ResolveAsync(uri));
+            if (item is null)
+                _error = "Não achei esse link no Spotify.";
+            else
+                await Instance.SaveAsync(Instance.Options with { Uri = uri, Title = item.Title, Subtitle = item.Subtitle, ImageUrl = item.ImageUrl });
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        _resolving = false;
+    }
+
+    private Task SetShuffle(bool value) => Instance.SaveAsync(Instance.Options with { Shuffle = value });
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Account.Changed -= OnChanged;
+}

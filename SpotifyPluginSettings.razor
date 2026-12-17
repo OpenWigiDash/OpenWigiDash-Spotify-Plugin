@@ -1,0 +1,101 @@
+@inherits PluginSettingsComponent
+@implements IDisposable
+
+@* Página do plugin (Loja de plugins > Spotify > Configurar): a conta do Spotify, uma vez só para todos os widgets.
+   Tocar, pausar, pular e volume funcionam sem isto; a conta só serve para curtir e adicionar em playlist. *@
+<MudStack Spacing="3">
+    <div>
+        <MudText Typo="Typo.overline" Color="Color.Secondary">Conta do Spotify</MudText>
+        <MudStack Row="true" AlignItems="AlignItems.Center">
+            <MudIcon Icon="@Icons.Material.Filled.Circle" Size="Size.Small"
+                     Color="@(Account.Connected ? Color.Success : Color.Default)" />
+            <MudText Typo="Typo.body1">
+                @(Account.Connected ? "Conectado. Curtir e adicionar em playlist estão liberados." :
+                  Account.LoggingIn ? "Esperando você autorizar no navegador..." : "Não conectado")
+            </MudText>
+        </MudStack>
+        @if (!string.IsNullOrEmpty(Account.Status))
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning">@Account.Status</MudText>
+        }
+        @if (Account.NeedsReconnect)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mt-1">
+                O plugin ganhou funções novas (aleatório, fila, aparelhos, atalhos). Clique em "Conectar de novo" para liberar.
+            </MudAlert>
+        }
+        @if (Account.Connected && Account.Premium == true)
+        {
+            <MudAlert Severity="Severity.Success" Dense="true" Class="mt-1">Conta Premium confirmada: todas as funções liberadas.</MudAlert>
+        }
+        else if (Account.Connected && Account.Premium == false)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-1">
+                O Spotify recusou um comando por falta de Premium. Sem Premium funcionam: tocar, pausar, pular, barra de
+                tempo e volume do Spotify deste PC, letra, curtir, adicionar em playlist, ver a fila e os aparelhos, e o QR
+                da Jam. Não funcionam: aleatório, repetir, trocar de aparelho, pular para uma música da fila e controlar o
+                celular. Os atalhos abrem a playlist no Spotify do PC em vez de tocar direto.
+            </MudAlert>
+        }
+        <MudText Typo="Typo.caption" Color="Color.Secondary">
+            Sem conta funcionam: tocar, pausar, pular, barra de tempo, volume do PC e letra. Com a conta também: curtir,
+            adicionar em playlist, ver a fila e os aparelhos. Com a conta Premium, ainda: aleatório, repetir, trocar de
+            aparelho, tocar pelos atalhos, escolher música da fila e controlar o que toca no celular ou em outro aparelho.
+        </MudText>
+    </div>
+
+    <MudText Typo="Typo.subtitle2">Criar o seu app no Spotify (uma vez só, uns 2 minutos)</MudText>
+    <ol style="padding-left: 1.25rem; margin: 0">
+        <li>Abra o <MudLink Href="https://developer.spotify.com/dashboard" Target="_blank">Developer Dashboard do Spotify</MudLink> e entre com a sua conta Premium.</li>
+        <li>Clique em <b>Create app</b>. Dê um nome (ex.: "Meu WigiDash") e uma descrição qualquer.</li>
+        <li>
+            Em <b>Redirect URIs</b>, cole <code style="user-select: all">@SpotifyAccount.RedirectUri</code> e clique em <b>Add</b>.
+        </li>
+        <li>Em <b>Which API/SDKs are you planning to use?</b>, marque <b>Web API</b>, aceite os termos e clique em <b>Save</b>.</li>
+        <li>Na aba <b>User Management</b> do app, adicione o seu nome e o e-mail da sua conta do Spotify.</li>
+        <li>Na aba <b>Basic Information</b>, copie o <b>Client ID</b>, cole aqui embaixo e clique em <b>Conectar</b>.</li>
+    </ol>
+
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+        <MudTextField T="string" @bind-Value="_clientId" Label="Client ID" Variant="Variant.Outlined" Immediate="true"
+                      Error="@(_clientId.Trim().Length > 0 && !LooksValid)"
+                      ErrorText="O Client ID tem 32 letras e números." Style="min-width: 320px" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!LooksValid || Account.LoggingIn)" OnClick="Connect">
+            @(Account.Connected ? "Conectar de novo" : "Conectar")
+        </MudButton>
+        @if (Account.Connected)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Secondary" OnClick="Disconnect">Desconectar</MudButton>
+        }
+    </MudStack>
+
+    <MudText Typo="Typo.caption" Color="Color.Secondary">
+        O token fica criptografado só para o seu usuário do Windows. A letra das músicas vem do LRCLIB (lrclib.net), que
+        recebe só o título, o artista, o álbum e a duração da música que você abriu a letra.
+    </MudText>
+</MudStack>
+
+@code {
+    private SpotifyAccount Account => SpotifyAccount.Shared;
+    private string _clientId = "";
+
+    private bool LooksValid => System.Text.RegularExpressions.Regex.IsMatch(_clientId.Trim(), "^[0-9a-fA-F]{32}$");
+
+    protected override void OnInitialized()
+    {
+        _clientId = Account.ClientId;
+        Account.Changed += OnChanged;
+    }
+
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private async Task Connect()
+    {
+        Account.ClientId = _clientId;
+        await Task.Run(Account.LoginAsync);
+    }
+
+    private void Disconnect() => Account.Disconnect();
+
+    public void Dispose() => Account.Changed -= OnChanged;
+}
