@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!-- Plugin "Spotify" do OpenWigiDashManager (.NET 10). Player do Spotify: mídia do Windows + Web API do Spotify +
+       letras do LRCLIB. -->
+  <PropertyGroup>
+    <!-- 19041 = a mesma projeção do Windows que o Manager já carrega (Microsoft.Windows.SDK.NET 10.0.19041.38). -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <WindowsSdkPackageVersion>10.0.19041.38</WindowsSdkPackageVersion>
+    <RootNamespace>SpotifyWidget</RootNamespace>
+    <AssemblyName>SpotifyWidget</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Authors>devpedro-dias</Authors>
+    <Product>Spotify</Product>
+    <Description>Spotify no WigiDash (OpenWigiDashManager): tocando agora com capa, controles, volume, letra sincronizada, curtir, adicionar em playlist, fila, aleatório, repetir, aparelhos (Spotify Connect), atalhos de playlist e artista com lista de músicas e QR da Jam.</Description>
+    <!-- Sem deps.json o host procura as dependências só nesta pasta; o que não estiver aqui vem do Manager. -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <!-- `dotnet pack` gera o pacote de plugin para o nuget.org (docs/sdk.md do OpenWigiDashManager,
+       "Publicar no nuget.org"). Enquanto o SDK for preview, o plugin também é (NU5104). -->
+  <PropertyGroup>
+    <OpenWigiDashPlugin>true</OpenWigiDashPlugin>
+    <PackageId>OpenWigiDash.Spotify</PackageId>
+    <Title>Spotify</Title>
+    <Version>1.3.0-preview.1</Version>
+    <PackageTags>spotify;music;player;lyrics;nowplaying;playlist;jam;media</PackageTags>
+    <PackageProjectUrl>https://github.com/OpenWigiDash/OpenWigiDash-Spotify-Plugin</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OpenWigiDash/OpenWigiDash-Spotify-Plugin</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OpenWigiDash.Sdk" Version="3.2.0-preview.1" ExcludeAssets="runtime" />
+    <PackageReference Include="MudBlazor" Version="9.11.0" ExcludeAssets="runtime" />
+    <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+    <!-- QR Code (MIT). Vai junto na pasta do plugin: o Manager não tem. -->
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- O Razor SDK põe .json como conteúdo (iria para content/ no pacote); o plugin.json só vai em plugin/. -->
+    <Content Remove="plugin.json" />
+    <None Include="plugin.json" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <None Include="icon.png" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="\" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SpotifyPlugin.Tests" />
+  </ItemGroup>
+
+  <!-- Os testes têm projeto próprio. -->
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <Content Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
+  <!-- A projeção do Windows e o WinRT.Runtime vêm do Manager: uma segunda cópia na pasta do plugin teria tipos
+       diferentes. Vale para o build e para o publish (que o `dotnet pack` usa para montar plugin/). -->
+  <Target Name="DropHostWinRT" AfterTargets="Build">
+    <Delete Files="$(OutDir)Microsoft.Windows.SDK.NET.dll;$(OutDir)WinRT.Runtime.dll" />
+  </Target>
+  <Target Name="DropHostWinRTPublish" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)Microsoft.Windows.SDK.NET.dll;$(PublishDir)WinRT.Runtime.dll" />
+  </Target>
+
+</Project>

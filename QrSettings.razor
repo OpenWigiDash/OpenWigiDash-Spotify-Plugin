@@ -1,0 +1,78 @@
+@inherits WidgetSettingsComponent<QrInstance>
+
+@* O que o QR abre: a música tocando agora ou um link fixo (convite da Jam, playlist, perfil). *@
+<MudStack Spacing="2">
+    <MudRadioGroup T="string" Value="Instance.Options.Mode" ValueChanged="SetMode">
+        <MudRadio T="string" Value="@("jam")" Color="Color.Primary">Jam (pega o convite que você copiar)</MudRadio>
+        <MudRadio T="string" Value="@("current")" Color="Color.Primary">Música tocando agora</MudRadio>
+        <MudRadio T="string" Value="@("link")" Color="Color.Primary">Link fixo (playlist, perfil)</MudRadio>
+    </MudRadioGroup>
+
+    @if (Instance.Options.Mode == "jam")
+    {
+        <MudText Typo="Typo.body2">
+            1. No Spotify (celular ou PC), inicie a Jam: ícone de aparelhos → Iniciar uma Jam.<br />
+            2. Toque em Convidar → Copiar link. No celular, mande o link para você mesmo e copie no PC.<br />
+            3. O QR aparece sozinho no WigiDash. Toque no QR para tela cheia e no texto para copiar o link de novo.
+        </MudText>
+        @if (Instance.Options.JamLink is { } jam)
+        {
+            <MudText Typo="Typo.caption">Convite atual: <span style="user-select: all">@jam</span></MudText>
+            <MudButton Variant="Variant.Text" Color="Color.Secondary" Style="width: fit-content" OnClick="ClearJam">Esquecer este convite</MudButton>
+        }
+        <MudText Typo="Typo.caption" Color="Color.Secondary">
+            O Spotify não deixa programas de fora criarem a Jam. O widget só lê o que você copia quando é um convite de Jam
+            (spotify.link ou open.spotify.com/socialsession); qualquer outra coisa copiada é ignorada e não sai do PC.
+        </MudText>
+    }
+    else if (Instance.Options.Mode == "link")
+    {
+        <MudTextField T="string" @bind-Value="_link" Label="Link" Variant="Variant.Outlined" Immediate="true"
+                      Placeholder="https://spotify.link/..." Style="max-width: 460px" />
+        <MudTextField T="string" @bind-Value="_title" Label="Texto embaixo do QR" Variant="Variant.Outlined" Immediate="true"
+                      Placeholder="Entre na Jam" Style="max-width: 460px" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Style="width: fit-content" OnClick="SaveLink">Salvar</MudButton>
+        <MudText Typo="Typo.caption" Color="Color.Secondary">
+            Jam: no app do Spotify, toque no ícone de aparelhos (ou nos três pontinhos) → Iniciar uma Jam → Convidar →
+            Copiar link, e cole aqui. Cada Jam nova tem um link novo, então cole de novo quando começar outra.
+            O Spotify não deixa programas de fora criarem a Jam sozinhos.
+        </MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Color="Color.Secondary">
+            Com a conta conectada, o QR abre a música certinha no Spotify. Sem conta, abre a busca do Spotify com o nome
+            da música.
+        </MudText>
+    }
+    @if (_saved)
+    {
+        <MudText Typo="Typo.caption" Color="Color.Success">Salvo.</MudText>
+    }
+</MudStack>
+
+@code {
+    private string? _link;
+    private string? _title;
+    private bool _saved;
+
+    protected override void OnInitialized()
+    {
+        _link = Instance.Options.Link;
+        _title = Instance.Options.Title;
+    }
+
+    private Task SetMode(string mode)
+    {
+        _saved = false;
+        return Instance.SaveAsync(Instance.Options with { Mode = mode });
+    }
+
+    private Task ClearJam() => Instance.SaveAsync(Instance.Options with { JamLink = null, JamAt = null });
+
+    private async Task SaveLink()
+    {
+        await Instance.SaveAsync(Instance.Options with { Link = _link?.Trim(), Title = _title?.Trim() });
+        _saved = true;
+    }
+}
