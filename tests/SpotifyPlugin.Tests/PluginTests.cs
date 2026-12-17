@@ -343,3 +343,60 @@ public class SaveTests
             Assert.Equal((SaveHit.PageNum, page), l.HitTest((int)(rect.X + rect.Width / 2), 591));
     }
 }
+
+public class CompactPlayerTests
+{
+    // 3x4 da grade: 299x290 sem moldura; com a moldura mais grossa (folga 7 de cada lado), 285x276.
+    public static TheoryData<int, int> Tamanhos3x4 => new() { { 299, 290 }, { 293, 284 }, { 285, 276 } };
+
+    [Theory]
+    [MemberData(nameof(Tamanhos3x4))]
+    public void Tres_por_quatro_tem_player_compacto_dentro_do_card(int w, int h)
+    {
+        var l = PlayerLayout.For(new PixelSize(w, h));
+        Assert.True(l.Full && l.Compact && !l.Wide);
+        var parts = new[] { l.Like, l.Add, l.LyricsButton, l.Queue, l.Devices, l.Expand, l.Art, l.Seek,
+            l.Shuffle, l.Prev, l.Play, l.Next, l.Repeat, l.VolumeIcon, l.VolumeBar, l.VolumeText };
+        foreach (var r in parts)
+            Assert.True(r.Left >= 0 && r.Top >= 0 && r.Right <= w && r.Bottom <= h, $"{r} fora de {w}x{h}");
+
+        // Ícones do alto maiores que os do grande e sem encostar um no outro.
+        var top = new[] { l.Like, l.Add, l.LyricsButton, l.Queue, l.Devices, l.Expand };
+        for (var i = 1; i < top.Length; i++)
+            Assert.True(top[i].Left - top[i - 1].Right >= 15, "ícones do alto colados");
+
+        // De cima para baixo: ícones, capa, progresso, controles, volume.
+        Assert.True(l.Expand.Bottom < l.Art.Top);
+        Assert.True(l.Art.Bottom < l.Seek.Top);
+        Assert.True(l.Seek.Bottom < l.Play.Top);
+        Assert.True(l.Play.Bottom < l.VolumeBar.Top);
+    }
+
+    [Fact]
+    public void Capa_do_tres_por_quatro_abre_a_tela_cheia_so_quando_aparece()
+    {
+        var l = PlayerLayout.For(new PixelSize(299, 290));
+        var x = (int)(l.Art.X + l.Art.Width / 2);
+        var y = (int)(l.Art.Y + l.Art.Height / 2);
+        Assert.Equal(Hit.Expand, l.HitTest(x, y, artExpands: true));
+        Assert.Equal(Hit.None, l.HitTest(x, y, artExpands: false));
+    }
+
+    [Theory]
+    [InlineData(402, 290)]
+    [InlineData(198, 143)]
+    public void Outros_tamanhos_nao_viram_compacto(int w, int h) => Assert.False(PlayerLayout.For(new PixelSize(w, h)).Compact);
+
+    [Theory]
+    [MemberData(nameof(Tamanhos3x4))]
+    public async Task Previa_do_tres_por_quatro_desenha(int w, int h)
+    {
+        var frame = await new NowPlayingWidget().GetPreviewAsync(new WidgetSize(3, 4), new PixelSize(w, h), default);
+        Assert.NotNull(frame);
+        Assert.Equal(w * h * 4, frame!.Pixels.Length);
+    }
+
+    [Fact]
+    public void Tres_por_quatro_esta_nos_tamanhos_do_tocando_agora() =>
+        Assert.Contains(new WidgetSize(3, 4), new NowPlayingWidget().Manifest.SupportedSizes);
+}
