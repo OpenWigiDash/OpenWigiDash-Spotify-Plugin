@@ -1108,7 +1108,7 @@ public static partial class Renderer
     }
 
     /// <summary>Menor letra que ainda se lê na telinha do WigiDash (abaixo disso o traço some).</summary>
-    public const float MinTextPx = 13;
+    public const float MinTextPx = 14;
 
     /// <summary>
     /// Fonte do texto. A tela do WigiDash é pequena e mostra 16 bits de cor: Segoe UI normal em 11 px virava um traço

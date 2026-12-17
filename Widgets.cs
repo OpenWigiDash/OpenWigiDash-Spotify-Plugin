@@ -1226,7 +1226,7 @@ public sealed class QrInstance : SpotifyInstanceBase
             if (Options.JamLink is not { } jam)
                 return (null, "Jam", flash ?? "Inicie a Jam no Spotify e toque em Convidar → Copiar link", null);
             return (jam, string.IsNullOrWhiteSpace(Options.Title) ? "Entre na Jam" : Options.Title!,
-                flash ?? "Toque aqui para copiar o link", null);
+                flash ?? "Toque para copiar o link", null);
         }
         if (Options.Mode == "link")
         {
