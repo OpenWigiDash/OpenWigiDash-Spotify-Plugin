@@ -571,6 +571,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     }
 
     private DateTimeOffset _lastVolume;
+    private int? _lastAppVolume;
 
     /// <summary>
     /// Anda a barra enquanto toca e confere o volume do Spotify (que pode mudar no próprio Spotify ou no mixer).
@@ -581,8 +582,19 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         var now = Context.Host.Time.GetUtcNow();
         var render = false;
         // Guarda o volume do app enquanto não está mudo, para o toque no alto-falante voltar a ele.
-        if (Account.Player is { SupportsVolume: true, VolumePercent: int appVolume and > 0 } p && (p.IsLocal || p.DeviceType == "Computer"))
-            _volumeBeforeMute = appVolume;
+        if (Account.Player is { VolumePercent: int appVolume } p && IsThisPc(p))
+        {
+            if (appVolume > 0)
+                _volumeBeforeMute = appVolume;
+            // O som voltou pelo app (saiu do 0): se o mixer do Windows estava mudo, solta também, senão o app
+            // mostra som e nada sai.
+            if (_lastAppVolume == 0 && appVolume > 0 && SpotifyVolume.Current.Muted)
+            {
+                await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+                render = true;
+            }
+            _lastAppVolume = appVolume;
+        }
         if (now - _lastVolume >= TimeSpan.FromSeconds(1))
         {
             _lastVolume = now;
@@ -781,24 +793,40 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         AppMuted(player) ? mixer with { Muted = true } : mixer;
 
     /// <summary>O Spotify deste PC está com o volume do app em 0 (mudo pelo próprio app).</summary>
-    public static bool AppMuted(PlayerState? player) =>
-        player is { SupportsVolume: true, VolumePercent: 0 } && (player.IsLocal || player.DeviceType == "Computer");
+    public static bool AppMuted(PlayerState? player) => IsThisPc(player) && player!.VolumePercent == 0;
+
+    /// <summary>A conta vê o Spotify deste PC e deixa mudar o volume dele.</summary>
+    public static bool IsThisPc(PlayerState? player) =>
+        player is { SupportsVolume: true } && (player.IsLocal || player.DeviceType == "Computer");
 
     private async Task ToggleMuteAsync(bool remote)
     {
         if (!remote)
         {
             var player = Account.Player;
-            if (AppMuted(player))
+            if (!IsThisPc(player))
             {
-                // Mudo veio do app: desfaz pelo app (o volume de antes) e solta o mixer se ele também estava mudo.
-                ShowToast(await Account.SetVolumeAsync(_volumeBeforeMute > 0 ? _volumeBeforeMute : 50).ConfigureAwait(false));
-                if (SpotifyVolume.Current.Muted)
-                    await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+                // Sem conta (ou a conta não vê este PC): só o mixer do Windows.
+                await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
                 Context.RequestRender();
                 return;
             }
-            await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+            // Com a conta, o mudo é o mesmo do alto-falante do app (volume do app em 0). Assim o app mostra mudo
+            // junto, e ligar o som no app solta o Dash também. O mudo do mixer ficava preso: o app voltava o
+            // volume dele, mas o Windows continuava mudo.
+            if (AppMuted(player) || SpotifyVolume.Current.Muted)
+            {
+                if (AppMuted(player))
+                    ShowToast(await Account.SetVolumeAsync(_volumeBeforeMute > 0 ? _volumeBeforeMute : 50).ConfigureAwait(false));
+                if (SpotifyVolume.Current.Muted)
+                    await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+            }
+            else
+            {
+                if (player!.VolumePercent is int before and > 0)
+                    _volumeBeforeMute = before;
+                ShowToast(await Account.SetVolumeAsync(0).ConfigureAwait(false));
+            }
             Context.RequestRender();
             return;
         }
