@@ -506,6 +506,13 @@ public sealed class SpotifyAccount
         return CommandAsync(HttpMethod.Put, "me/player/repeat?state=" + next, null, text, p => p with { Repeat = next });
     }
 
+    /// <summary>Repetir num estado certo: off, context (tudo) ou track (esta música).</summary>
+    public Task<string?> SetRepeatAsync(string state)
+    {
+        var text = state switch { "context" => "Repetir tudo", "track" => "Repetir esta música", _ => "Repetir desligado" };
+        return CommandAsync(HttpMethod.Put, "me/player/repeat?state=" + state, null, text, p => p with { Repeat = state });
+    }
+
     public Task<string?> PlayPauseAsync() => Player is { IsPlaying: true }
         ? CommandAsync(HttpMethod.Put, "me/player/pause", null, null, p => p with { IsPlaying = false, Progress = p.ProgressNow(DateTimeOffset.UtcNow), ReadAt = DateTimeOffset.UtcNow })
         : CommandAsync(HttpMethod.Put, "me/player/play", null, null, p => p with { IsPlaying = true, ReadAt = DateTimeOffset.UtcNow });

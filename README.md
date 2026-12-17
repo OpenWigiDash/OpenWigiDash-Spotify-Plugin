@@ -15,6 +15,20 @@ Plugin do Spotify para o painel WigiDash da G.SKILL, no
 | Aparelhos | Mostra onde está tocando (este PC, celular, caixa, TV); toque para passar a música para outro aparelho |
 | Jam / QR | QR do convite da Jam (pega o link quando você copia em Convidar → Copiar link), da música tocando ou de um link fixo. Toque no texto para copiar o link |
 
+### Segurar (toque longo)
+
+Nos widgets pequenos, segure o dedo: um anel verde enche e abre em tela cheia um menu com mais ações (fecha no X, em
+Fechar ou sozinho depois de 12 s sem toque).
+
+| Widget | Ao segurar |
+| --- | --- |
+| Tocando agora (tamanho pequeno), Play/Pausa | Curtir, salvar em playlist, fila, aparelhos, aleatório, repetir, letra e abrir o player |
+| Atalho | Tocar, tocar na outra ordem (só desta vez), ver as músicas e abrir no Spotify do PC |
+| Próxima / Anterior | Adianta ou volta 10 s a cada meio segundo enquanto o dedo segura |
+| Aleatório | Aleatório, tocar/pausar e os três modos de repetir |
+| Aparelhos | Ver aparelhos, tocar neste PC, tocar/pausar |
+| Jam / QR | Copiar o link, QR em tela cheia e trocar entre Jam, música tocando e link fixo |
+
 ## Conta do Spotify
 
 Sem conta, o plugin já mostra e controla o Spotify deste PC pela mídia do Windows (tocar, pausar, pular, barra de
