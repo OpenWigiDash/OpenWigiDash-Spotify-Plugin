@@ -13,10 +13,11 @@ public enum Glyph
     Play, Pause, Next, Previous, Note, Speaker, SpeakerMuted,
     Heart, HeartFilled, Plus, Lyrics, Expand, Collapse, Close, ChevronLeft, ChevronRight,
     Shuffle, Repeat, RepeatOne, Queue, Devices, Computer, Phone, SpeakerBox, Tv, Qr,
+    Remove, Artist, Album, Link, QueueAdd, Move, Select, ChevronUp, ChevronDown, ToTop, ToEnd,
 }
 
 /// <summary>Desenho dos widgets com System.Drawing, entregue ao host em BGRA.</summary>
-public static class Renderer
+public static partial class Renderer
 {
     public static readonly Color Background = Color.FromArgb(18, 18, 18);
     public static readonly Color Card = Color.FromArgb(32, 32, 32);
@@ -1026,6 +1027,69 @@ public static class Renderer
                 g.FillRectangle(brush, x + s * 0.62f, y + s * 0.62f, s * 0.14f, s * 0.14f);
                 g.FillRectangle(brush, x + s * 0.82f, y + s * 0.82f, s * 0.14f, s * 0.14f);
                 g.FillRectangle(brush, x + s * 0.82f, y + s * 0.6f, s * 0.14f, s * 0.12f);
+                break;
+            case Glyph.Remove:
+                // Tirar da playlist: linhas da lista e um "−".
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.2f, x + s * 0.72f, y + s * 0.2f);
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.45f, x + s * 0.5f, y + s * 0.45f);
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.7f, x + s * 0.36f, y + s * 0.7f);
+                g.DrawLine(pen, x + s * 0.52f, y + s * 0.7f, x + s * 0.98f, y + s * 0.7f);
+                break;
+            case Glyph.Artist:
+                // Pessoa: cabeça e ombros.
+                g.DrawEllipse(pen, x + s * 0.3f, y + s * 0.06f, s * 0.4f, s * 0.4f);
+                g.DrawArc(pen, x + s * 0.1f, y + s * 0.56f, s * 0.8f, s * 0.8f, 180, 180);
+                break;
+            case Glyph.Album:
+                // Disco: círculo com o furo no meio.
+                g.DrawEllipse(pen, x + s * 0.04f, y + s * 0.04f, s * 0.92f, s * 0.92f);
+                g.FillEllipse(brush, x + s * 0.38f, y + s * 0.38f, s * 0.24f, s * 0.24f);
+                break;
+            case Glyph.Link:
+                // Corrente: dois elos inclinados.
+                var state = g.Save();
+                g.TranslateTransform(x + s / 2, y + s / 2);
+                g.RotateTransform(-45);
+                using (var link1 = RoundPath(new RectangleF(-s * 0.5f, -s * 0.18f, s * 0.56f, s * 0.36f), s * 0.18f))
+                    g.DrawPath(pen, link1);
+                using (var link2 = RoundPath(new RectangleF(-s * 0.06f, -s * 0.18f, s * 0.56f, s * 0.36f), s * 0.18f))
+                    g.DrawPath(pen, link2);
+                g.Restore(state);
+                break;
+            case Glyph.ChevronUp:
+                g.DrawLines(pen, [P(0.1f, 0.68f), P(0.5f, 0.3f), P(0.9f, 0.68f)]);
+                break;
+            case Glyph.ChevronDown:
+                g.DrawLines(pen, [P(0.1f, 0.32f), P(0.5f, 0.7f), P(0.9f, 0.32f)]);
+                break;
+            case Glyph.ToTop:
+                g.DrawLine(pen, x + s * 0.12f, y + s * 0.1f, x + s * 0.88f, y + s * 0.1f);
+                g.DrawLine(pen, x + s * 0.5f, y + s * 0.3f, x + s * 0.5f, y + s * 0.94f);
+                g.DrawLines(pen, [P(0.22f, 0.56f), P(0.5f, 0.28f), P(0.78f, 0.56f)]);
+                break;
+            case Glyph.ToEnd:
+                g.DrawLine(pen, x + s * 0.12f, y + s * 0.9f, x + s * 0.88f, y + s * 0.9f);
+                g.DrawLine(pen, x + s * 0.5f, y + s * 0.06f, x + s * 0.5f, y + s * 0.7f);
+                g.DrawLines(pen, [P(0.22f, 0.44f), P(0.5f, 0.72f), P(0.78f, 0.44f)]);
+                break;
+            case Glyph.Move:
+                // Mover: seta para cima e para baixo.
+                g.DrawLine(pen, x + s * 0.5f, y + s * 0.06f, x + s * 0.5f, y + s * 0.94f);
+                g.DrawLines(pen, [P(0.26f, 0.3f), P(0.5f, 0.06f), P(0.74f, 0.3f)]);
+                g.DrawLines(pen, [P(0.26f, 0.7f), P(0.5f, 0.94f), P(0.74f, 0.7f)]);
+                break;
+            case Glyph.Select:
+                // Selecionar: quadrado arredondado com o "✓".
+                using (var box = RoundPath(new RectangleF(x + s * 0.06f, y + s * 0.06f, s * 0.88f, s * 0.88f), s * 0.18f))
+                    g.DrawPath(pen, box);
+                g.DrawLines(pen, [P(0.28f, 0.52f), P(0.44f, 0.68f), P(0.74f, 0.36f)]);
+                break;
+            case Glyph.QueueAdd:
+                // Tocar em seguida: linhas da fila com uma seta entrando.
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.2f, x + s * 0.94f, y + s * 0.2f);
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.45f, x + s * 0.5f, y + s * 0.45f);
+                g.DrawLine(pen, x + s * 0.06f, y + s * 0.7f, x + s * 0.5f, y + s * 0.7f);
+                g.FillPolygon(brush, [P(0.62f, 0.46f), P(0.98f, 0.66f), P(0.62f, 0.86f)]);
                 break;
         }
 

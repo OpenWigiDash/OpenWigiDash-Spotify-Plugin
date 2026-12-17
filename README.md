@@ -9,11 +9,37 @@ Plugin do Spotify para o painel WigiDash da G.SKILL, no
 | --- | --- |
 | Tocando agora | Capa, título, artista, barra de tempo (toque para pular), play/pausa, anterior/próxima, volume, aleatório, repetir, curtir, adicionar em playlist, letra, fila e aparelhos. Em tela cheia vira o player completo. Mostra e controla também o que toca no celular ou em outro aparelho |
 | Play/Pausa, Próxima, Anterior | Botões soltos, com a capa da música |
-| Atalho | Capa de uma playlist, álbum, artista ou música. O botão verde toca (de novo pausa); no resto do card abre a lista para escolher a música, ou as playlists, álbuns e singles do artista |
+| Atalho | Capa de uma playlist, álbum, artista, música ou das Músicas Curtidas. O botão verde toca (de novo pausa); no resto do card abre a tela da playlist como no Spotify (capa, cor da capa, lista numerada com álbum e duração), com ordenar, filtrar por artista, modos lista, compacta e capas, e páginas. No artista mostra playlists, álbuns e singles |
 | Aleatório | Liga e desliga a ordem aleatória |
 | Letra | Só a letra, sincronizada com a música (LRCLIB) |
 | Aparelhos | Mostra onde está tocando (este PC, celular, caixa, TV); toque para passar a música para outro aparelho |
 | Jam / QR | QR do convite da Jam (pega o link quando você copia em Convidar → Copiar link), da música tocando ou de um link fixo. Toque no texto para copiar o link |
+
+### Segurar (toque longo)
+
+Nos widgets pequenos, segure o dedo: um anel verde enche e abre em tela cheia um menu com mais ações (fecha no X, em
+Fechar ou sozinho depois de 12 s sem toque).
+
+| Widget | Ao segurar |
+| --- | --- |
+| Tocando agora (tamanho pequeno), Play/Pausa | Curtir, salvar em playlist, fila, aparelhos, aleatório, repetir, letra e abrir o player |
+| Atalho | Tocar, tocar na outra ordem (só desta vez), ver as músicas e abrir no Spotify do PC |
+| Próxima / Anterior | Adianta ou volta 10 s a cada meio segundo enquanto o dedo segura |
+| Aleatório | Aleatório, tocar/pausar e os três modos de repetir |
+| Aparelhos | Ver aparelhos, tocar neste PC, tocar/pausar |
+| Jam / QR | Copiar o link, QR em tela cheia e trocar entre Jam, música tocando e link fixo |
+
+### Segurar uma música numa lista
+
+Na tela da playlist, do álbum, das Curtidas, do artista e na fila do player, segure uma música para abrir o menu dela:
+tocar em seguida (fila), curtir ou tirar das Curtidas, salvar em outra playlist, tirar desta playlist (só nas suas
+ou colaborativas), ver a letra (página por página), ir para o artista, ir para o álbum e copiar o link. Num álbum ou
+playlist da página do artista: tocar, tocar aleatório, abrir e copiar o link. Fechar o menu volta para a lista.
+
+Nas suas playlists (ou colaborativas), o menu também tem **Mover na playlist**: pro topo, subir uma, descer uma ou
+pro fim (só com a ordem da playlist, sem ordenar nem filtrar). E **Selecionar várias**: tocar nas linhas marca e
+desmarca, e a barra no alto age em todas de uma vez: marcar todas, salvar em (as que já estão não repetem), curtir,
+pôr na fila e tirar daqui (pede confirmação). Voltar sai da seleção.
 
 ## Conta do Spotify
 

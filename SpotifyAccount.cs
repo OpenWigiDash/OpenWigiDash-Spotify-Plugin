@@ -14,7 +14,21 @@ namespace SpotifyWidget;
 /// <remarks>Na fila: <c>Kind</c> é "history" (tocou antes), "current" ou "queue"; <c>Index</c> é a posição na fila
 /// (0 = a próxima) e <c>Context</c> a playlist/álbum de onde a música tocou.</remarks>
 public sealed record ListItem(string Id, string Title, string Subtitle, string? ImageUrl, bool Active = false, string? Kind = null,
-    int Index = -1, string? Context = null);
+    int Index = -1, string? Context = null, TrackMeta? Meta = null);
+
+/// <summary>
+/// O que a tela da playlist usa para ordenar e filtrar. <see cref="Position"/> é a ordem original;
+/// <see cref="Group"/> e <see cref="Date"/> são dos itens da página do artista (playlist, album, single, compilation).
+/// </summary>
+public sealed record TrackMeta(IReadOnlyList<string> Artists, string Album, long DurationMs, DateTimeOffset? AddedAt, int Position,
+    string? Group = null, string? Date = null, string? AlbumUri = null, IReadOnlyList<string>? ArtistUris = null);
+
+/// <summary>Cabeçalho e itens de uma playlist, álbum, das Curtidas ou de um artista, como o Spotify mostra.</summary>
+/// <summary>Um lugar do "Salvar em": playlist (Id = id da playlist) ou as Curtidas.</summary>
+public sealed record SaveTarget(string Id, string Name, string Subtitle, string? ImageUrl, bool Liked = false);
+
+public sealed record ContextPage(string Label, string Title, string? Owner, string? Details, string? ImageUrl, int Total,
+    IReadOnlyList<ListItem> Items, bool Artist = false);
 
 /// <summary>Faixa tocando agora, como a API do Spotify conhece.</summary>
 public sealed record TrackInfo(string Uri, string Title, string Artists, string Album, TimeSpan Duration, string? ImageUrl, string? Url, bool? Liked);
@@ -336,6 +350,9 @@ public sealed class SpotifyAccount
             // Um comando chegou enquanto lia: esta leitura é de antes dele e desfaria o que o botão mostrou.
             if (Interlocked.Read(ref _commandSerial) == serial)
                 Player = player;
+            if (IsLiked(LastStartedUri) && player?.ContextUri is { } liked && !IsLiked(liked) &&
+                DateTimeOffset.UtcNow - _likedStartedAt < TimeSpan.FromSeconds(20))
+                LikedContextUri = liked;
         }
         catch (SpotifyApiException ex) when (ex.Status == 429)
         {
@@ -411,6 +428,45 @@ public sealed class SpotifyAccount
     private static bool IsThisPc(string name, string type) =>
         type.Equals("Computer", StringComparison.OrdinalIgnoreCase) &&
         name.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Esta música está nas Curtidas? <c>null</c> = não deu para saber.</summary>
+    public Task<bool?> LikedAsync(string uri) => IsLikedAsync(uri);
+
+    /// <summary>Curtir ou tirar das Curtidas uma música qualquer (de uma lista).</summary>
+    public async Task<string?> SetLikedAsync(string uri, bool like)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        return await RunAsync(async () =>
+        {
+            await RequestAsync(like ? HttpMethod.Put : HttpMethod.Delete, "me/library?uris=" + Uri.EscapeDataString(uri), null).ConfigureAwait(false);
+            if (Player?.Track?.Uri == uri)
+            {
+                _likedUri = uri;
+                _liked = like;
+                Changed?.Invoke();
+            }
+        }, like ? "Adicionada às Curtidas" : "Removida das Curtidas").ConfigureAwait(false);
+    }
+
+    /// <summary>Põe a música na fila, para tocar depois da atual (pede Premium e algo tocando).</summary>
+    public Task<string?> AddToQueueAsync(string uri) =>
+        CommandAsync(HttpMethod.Post, "me/player/queue?uri=" + Uri.EscapeDataString(uri), null, "Na fila: toca depois desta", null);
+
+    /// <summary>A playlist é sua (ou colaborativa)? Só nela dá para tirar música.</summary>
+    public async Task<bool> CanEditPlaylistAsync(string playlistUri)
+    {
+        if (!playlistUri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
+            return false;
+        var id = playlistUri.Split(':')[^1];
+        var info = await RequestAsync(HttpMethod.Get, $"playlists/{id}?fields=owner(id),collaborative", null).ConfigureAwait(false);
+        return info?["collaborative"]?.GetValue<bool>() == true
+            || info?["owner"]?["id"]?.GetValue<string>() == await UserIdAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Tira a música da playlist (o Spotify tira todas as vezes que ela aparece).</summary>
+    public Task<string?> RemoveFromPlaylistAsync(string playlistUri, string playlistName, string uri) =>
+        ApplySaveAsync(uri, [(new SaveTarget(playlistUri.Split(':')[^1], playlistName, "", null), false)]);
 
     private async Task<bool?> IsLikedAsync(string uri)
     {
@@ -489,6 +545,13 @@ public sealed class SpotifyAccount
         return CommandAsync(HttpMethod.Put, "me/player/repeat?state=" + next, null, text, p => p with { Repeat = next });
     }
 
+    /// <summary>Repetir num estado certo: off, context (tudo) ou track (esta música).</summary>
+    public Task<string?> SetRepeatAsync(string state)
+    {
+        var text = state switch { "context" => "Repetir tudo", "track" => "Repetir esta música", _ => "Repetir desligado" };
+        return CommandAsync(HttpMethod.Put, "me/player/repeat?state=" + state, null, text, p => p with { Repeat = state });
+    }
+
     public Task<string?> PlayPauseAsync() => Player is { IsPlaying: true }
         ? CommandAsync(HttpMethod.Put, "me/player/pause", null, null, p => p with { IsPlaying = false, Progress = p.ProgressNow(DateTimeOffset.UtcNow), ReadAt = DateTimeOffset.UtcNow })
         : CommandAsync(HttpMethod.Put, "me/player/play", null, null, p => p with { IsPlaying = true, ReadAt = DateTimeOffset.UtcNow });
@@ -512,6 +575,42 @@ public sealed class SpotifyAccount
     /// <summary>O último atalho tocado. Artista não aparece como "contexto" no Spotify, então guardamos aqui.</summary>
     public string? LastStartedUri { get; private set; }
 
+    // ------------------------------------------------------------------ Músicas Curtidas
+
+    /// <summary>
+    /// "Músicas Curtidas" não é playlist para a API (não vem em me/playlists). O atalho guarda este endereço, que o app
+    /// do Spotify também abre; para tocar vira <c>spotify:user:&lt;id&gt;:collection</c>.
+    /// </summary>
+    public const string LikedUri = "spotify:collection:tracks";
+
+    public const string LikedImage = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
+
+    /// <summary>
+    /// Tocando as Curtidas, o Spotify informa como contexto uma playlist própria de cada conta. O plugin aprende qual é
+    /// logo depois de mandar tocar, para marcar o atalho como "tocando".
+    /// </summary>
+    public string? LikedContextUri { get; private set; }
+
+    private DateTimeOffset _likedStartedAt;
+
+    public static bool IsLiked(string? uri) => uri == LikedUri || uri?.EndsWith(":collection", StringComparison.Ordinal) == true;
+
+    private async Task<string> UserIdAsync() =>
+        _userId ??= (await RequestAsync(HttpMethod.Get, "me", null).ConfigureAwait(false))?["id"]?.GetValue<string>()
+                    ?? throw new SpotifyApiException(404, "Não achei a sua conta no Spotify");
+
+    /// <summary>O endereço que a API aceita para tocar (as Curtidas viram o "collection" da conta).</summary>
+    private async Task<string> PlayableAsync(string uri)
+    {
+        if (!IsLiked(uri))
+            return uri;
+        _likedStartedAt = DateTimeOffset.UtcNow;
+        return $"spotify:user:{await UserIdAsync().ConfigureAwait(false)}:collection";
+    }
+
+    public ListItem LikedItem(int? count) => new(LikedUri, "Músicas Curtidas",
+        count is { } n ? $"Playlist · {n} músicas" : "Playlist", LikedImage, false, LikedUri);
+
     public async Task<string?> PlayUriAsync(string uri, bool shuffle)
     {
         LastStartedUri = uri;
@@ -519,11 +618,12 @@ public sealed class SpotifyAccount
             return "Conecte o Spotify na página do plugin";
         if (PremiumGate() is not null)
             return OpenInApp(uri);
-        var body = uri.StartsWith("spotify:track:", StringComparison.Ordinal) || uri.StartsWith("spotify:episode:", StringComparison.Ordinal)
-            ? new JsonObject { ["uris"] = new JsonArray(uri) }
-            : new JsonObject { ["context_uri"] = uri };
         var result = await RunAsync(async () =>
         {
+            var playable = await PlayableAsync(uri).ConfigureAwait(false);
+            var body = uri.StartsWith("spotify:track:", StringComparison.Ordinal) || uri.StartsWith("spotify:episode:", StringComparison.Ordinal)
+                ? new JsonObject { ["uris"] = new JsonArray(uri) }
+                : new JsonObject { ["context_uri"] = playable };
             string? deviceId = null;
             if (Player?.DeviceId is null)
                 deviceId = await WakeLocalDeviceAsync().ConfigureAwait(false);
@@ -704,7 +804,8 @@ public sealed class SpotifyAccount
                 : string.Join(", ", (t["artists"] as JsonArray ?? []).Select(a => a?["name"]?.GetValue<string>()).Where(n => n is not null));
             var images = episode ? t["images"] ?? t["show"]?["images"] : t["album"]?["images"];
             var subtitle = kind switch { "current" => "Tocando agora · " + who, "history" => "Tocou antes · " + who, _ => who };
-            return new ListItem(uri, t["name"]?.GetValue<string>() ?? "", subtitle, PickImage(images, 64), kind == "current", kind, index, context);
+            return new ListItem(uri, t["name"]?.GetValue<string>() ?? "", subtitle, PickImage(images, 64), kind == "current", kind, index, context,
+                QueueMeta(t));
         }
     }
 
@@ -755,8 +856,9 @@ public sealed class SpotifyAccount
             var deviceId = Player?.DeviceId;
             var query = deviceId is null ? "" : "?device_id=" + deviceId;
             var played = false;
-            if (item.Context is { } context && !context.Contains(":artist:", StringComparison.Ordinal))
+            if (item.Context is { } rawContext && !rawContext.Contains(":artist:", StringComparison.Ordinal))
             {
+                var context = await PlayableAsync(rawContext).ConfigureAwait(false);
                 try
                 {
                     await RequestAsync(HttpMethod.Put, "me/player/play" + query,
@@ -780,55 +882,135 @@ public sealed class SpotifyAccount
     /// Músicas de uma playlist ou álbum (<paramref name="contextUri"/>), como a tela da playlist no Spotify. Cada item
     /// guarda a playlist em <c>Context</c>, para tocar a partir dela. Até 200 músicas.
     /// </summary>
-    public async Task<IReadOnlyList<ListItem>> GetTracksAsync(string contextUri, string? fallbackImage = null)
+    public async Task<IReadOnlyList<ListItem>> GetTracksAsync(string contextUri, string? fallbackImage = null) =>
+        (await GetContextPageAsync(contextUri, null, fallbackImage).ConfigureAwait(false))?.Items ?? [];
+
+    /// <summary>Até quantas músicas a tela da playlist carrega.</summary>
+    private const int MaxTracks = 2000;
+
+    /// <summary>
+    /// Playlist, álbum ou Curtidas inteiros, com o cabeçalho (dono, número de músicas e duração). A primeira página diz o
+    /// total; as outras vêm em paralelo (3 por vez), então 700 músicas chegam em 2 a 3 segundos.
+    /// </summary>
+    public async Task<ContextPage?> GetContextPageAsync(string contextUri, string? title, string? fallbackImage = null)
     {
+        var current = Player?.Track?.Uri;
+        if (IsLiked(contextUri))
+        {
+            var me = await RequestAsync(HttpMethod.Get, "me", null).ConfigureAwait(false);
+            var (rows, total) = await PagedAsync(o => $"me/tracks?limit=50&offset={o}", 50).ConfigureAwait(false);
+            var items = Tracks(rows, r => r?["track"], null, null, LikedUri, current);
+            return new ContextPage("Playlist", "Músicas Curtidas", me?["display_name"]?.GetValue<string>(), null, LikedImage, total, items);
+        }
         var parts = contextUri.Split(':');
         if (parts.Length < 3)
-            return [];
+            return null;
         var (type, id) = (parts[1], parts[2]);
-        var current = Player?.Track?.Uri;
-        var list = new List<ListItem>();
         if (type == "album")
         {
             var album = await RequestAsync(HttpMethod.Get, $"albums/{id}", null).ConfigureAwait(false);
             var image = PickImage(album?["images"], 64) ?? fallbackImage;
+            var name = album?["name"]?.GetValue<string>() ?? title ?? "";
+            var rows = new List<JsonNode?>();
             var page = album?["tracks"];
-            while (page is not null && list.Count < 200)
+            while (page is not null && rows.Count < MaxTracks)
             {
-                foreach (var t in page["items"] as JsonArray ?? [])
-                    if (TrackItem(t, image, contextUri, current) is { } item)
-                        list.Add(item);
+                rows.AddRange(page["items"] as JsonArray ?? []);
                 if (page["next"]?.GetValue<string>() is not { } next)
                     break;
                 page = await RequestAsync(HttpMethod.Get, next.Replace("https://api.spotify.com/v1/", "", StringComparison.Ordinal), null).ConfigureAwait(false);
             }
-            return list;
+            var artists = string.Join(", ", (album?["artists"] as JsonArray ?? []).Select(a => a?["name"]?.GetValue<string>()).OfType<string>());
+            var date = album?["release_date"]?.GetValue<string>() ?? "";
+            var label = album?["album_type"]?.GetValue<string>() switch
+            {
+                "single" => (album?["total_tracks"]?.GetValue<int>() ?? 1) > 3 ? "EP" : "Single",
+                "compilation" => "Coletânea",
+                _ => "Álbum",
+            };
+            return new ContextPage(label, name, artists, date.Length >= 4 ? date[..4] : null, PickImage(album?["images"], 300) ?? fallbackImage,
+                album?["total_tracks"]?.GetValue<int>() ?? rows.Count, Tracks(rows, r => r, image, name, contextUri, current));
         }
         if (type != "playlist")
-            return [];
-        for (var offset = 0; offset < 200; offset += 50)
+            return null;
+        var headTask = HeadAsync();
+        var (prow, ptotal) = await PagedAsync(o => $"playlists/{id}/items?limit=50&offset={o}", 50).ConfigureAwait(false);
+        var head = await headTask.ConfigureAwait(false);
+        return new ContextPage("Playlist", head?["name"]?.GetValue<string>() ?? title ?? "", head?["owner"]?["display_name"]?.GetValue<string>(),
+            null, PickImage(head?["images"], 300) ?? fallbackImage, ptotal, Tracks(prow, r => r?["item"] ?? r?["track"], null, null, contextUri, current));
+
+        async Task<JsonNode?> HeadAsync()
         {
-            var page = await RequestAsync(HttpMethod.Get, $"playlists/{id}/items?limit=50&offset={offset}", null).ConfigureAwait(false);
-            var items = page?["items"] as JsonArray ?? [];
-            foreach (var row in items)
-                if (TrackItem(row?["item"] ?? row?["track"], null, contextUri, current) is { } item)
-                    list.Add(item);
-            if (items.Count < 50 || page?["next"] is null)
-                break;
+            try
+            {
+                return await RequestAsync(HttpMethod.Get, $"playlists/{id}?fields=name,images,owner(display_name)", null).ConfigureAwait(false);
+            }
+            catch (SpotifyApiException)
+            {
+                return null; // sem cabeçalho: usa o nome e a capa do atalho
+            }
+        }
+    }
+
+    /// <summary>Todas as páginas de uma lista paginada (<c>items</c> + <c>total</c>), até <see cref="MaxTracks"/>.</summary>
+    private async Task<(List<JsonNode?> Rows, int Total)> PagedAsync(Func<int, string> path, int size)
+    {
+        var first = await RequestAsync(HttpMethod.Get, path(0), null).ConfigureAwait(false);
+        var total = first?["total"]?.GetValue<int>() ?? 0;
+        var rows = new List<JsonNode?>(first?["items"] as JsonArray ?? []);
+        var offsets = new List<int>();
+        for (var o = size; o < Math.Min(total, MaxTracks); o += size)
+            offsets.Add(o);
+        var pages = new JsonNode?[offsets.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, offsets.Count), new ParallelOptions { MaxDegreeOfParallelism = 3 },
+            async (i, _) => pages[i] = await RequestAsync(HttpMethod.Get, path(offsets[i]), null).ConfigureAwait(false)).ConfigureAwait(false);
+        foreach (var page in pages)
+            rows.AddRange(page?["items"] as JsonArray ?? []);
+        return (rows, total);
+    }
+
+    private static List<ListItem> Tracks(IEnumerable<JsonNode?> rows, Func<JsonNode?, JsonNode?> track, string? image, string? album,
+        string context, string? current)
+    {
+        var list = new List<ListItem>();
+        var position = 0; // posição de verdade na playlist (conta também as que não aparecem, como arquivos locais)
+        foreach (var row in rows)
+        {
+            DateTimeOffset? added = DateTimeOffset.TryParse(row?["added_at"]?.GetValue<string>(), out var at) ? at : null;
+            if (TrackItem(track(row), image, context, current, added, album, position) is { } item)
+                list.Add(item);
+            position++;
         }
         return list;
     }
 
-    private static ListItem? TrackItem(JsonNode? t, string? image, string context, string? current)
+    private static ListItem? TrackItem(JsonNode? t, string? image, string context, string? current, DateTimeOffset? added = null,
+        string? album = null, int position = 0)
     {
         if (t?["uri"]?.GetValue<string>() is not { } uri || t["is_local"]?.GetValue<bool>() == true)
             return null;
-        var artists = string.Join(", ", (t["artists"] as JsonArray ?? []).Select(a => a?["name"]?.GetValue<string>()).Where(n => n is not null));
+        var names = (t["artists"] as JsonArray ?? []).Select(a => a?["name"]?.GetValue<string>()).OfType<string>().ToList();
+        var artists = string.Join(", ", names);
         var ms = t["duration_ms"]?.GetValue<long>() ?? 0;
         var time = ms > 0 ? $"{ms / 60000}:{ms / 1000 % 60:00}" : "";
         var subtitle = string.Join(" · ", new[] { artists, time }.Where(x => x.Length > 0));
         return new ListItem(uri, t["name"]?.GetValue<string>() ?? "", subtitle, PickImage(t["album"]?["images"], 64) ?? image,
-            Active: uri == current, Kind: "track", Context: context);
+            Active: uri == current, Kind: "track", Context: context,
+            Meta: new TrackMeta(names, album ?? t["album"]?["name"]?.GetValue<string>() ?? "", ms, added, position,
+                AlbumUri: t["album"]?["uri"]?.GetValue<string>(), ArtistUris: ArtistUris(t)));
+    }
+
+    private static List<string> ArtistUris(JsonNode t) =>
+        (t["artists"] as JsonArray ?? []).Select(a => a?["uri"]?.GetValue<string>() ?? "").ToList();
+
+    /// <summary>Dados da música para o menu de segurar (fila e "tocou antes" vêm sem eles).</summary>
+    private static TrackMeta? QueueMeta(JsonNode t)
+    {
+        if (t["type"]?.GetValue<string>() == "episode")
+            return null;
+        var names = (t["artists"] as JsonArray ?? []).Select(a => a?["name"]?.GetValue<string>()).OfType<string>().ToList();
+        return new TrackMeta(names, t["album"]?["name"]?.GetValue<string>() ?? "", t["duration_ms"]?.GetValue<long>() ?? 0, null, 0,
+            AlbumUri: t["album"]?["uri"]?.GetValue<string>(), ArtistUris: ArtistUris(t));
     }
 
     /// <summary>
@@ -848,7 +1030,8 @@ public sealed class SpotifyAccount
                 if (!name.Contains(artistName, StringComparison.OrdinalIgnoreCase) || p["uri"]?.GetValue<string>() is not { } uri)
                     continue;
                 var owner = p["owner"]?["display_name"]?.GetValue<string>();
-                list.Add(new ListItem(uri, name, "Playlist" + (owner is null ? "" : " · " + owner), PickImage(p["images"], 64), Kind: "playlist"));
+                list.Add(new ListItem(uri, name, "Playlist" + (owner is null ? "" : " · " + owner), PickImage(p["images"], 64), Kind: "playlist",
+                    Meta: new TrackMeta([owner ?? ""], "", 0, null, list.Count, "playlist")));
                 if (list.Count == 4)
                     break;
             }
@@ -868,15 +1051,41 @@ public sealed class SpotifyAccount
                 if (a?["uri"]?.GetValue<string>() is not { } uri)
                     continue;
                 var date = a["release_date"]?.GetValue<string>() ?? "";
-                var kind = a["album_type"]?.GetValue<string>() switch { "single" => "Single", "compilation" => "Coletânea", _ => "Álbum" };
+                var group = a["album_type"]?.GetValue<string>() ?? "album";
+                var kind = group switch { "single" => "Single", "compilation" => "Coletânea", _ => "Álbum" };
                 var year = date.Length >= 4 ? " · " + date[..4] : "";
-                albums.Add((date, new ListItem(uri, a["name"]?.GetValue<string>() ?? "", kind + year, PickImage(a["images"], 64), Kind: "album")));
+                albums.Add((date, new ListItem(uri, a["name"]?.GetValue<string>() ?? "", kind + year, PickImage(a["images"], 64), Kind: "album",
+                    Meta: new TrackMeta([], "", 0, null, 0, group, date))));
             }
             if (items.Count < 10 || page?["next"] is null)
                 break;
         }
         list.AddRange(albums.OrderByDescending(a => a.Date, StringComparer.Ordinal).Select(a => a.Item).DistinctBy(a => a.Title.ToLowerInvariant()));
-        return list;
+        return list.Select((item, i) => item with { Meta = item.Meta! with { Position = i } }).ToList();
+    }
+
+    /// <summary>Página do artista com o cabeçalho (foto redonda, nome e quantos lançamentos).</summary>
+    public async Task<ContextPage> GetArtistContextAsync(string artistUri, string artistName, string? image)
+    {
+        var itemsTask = GetArtistPageAsync(artistUri, artistName);
+        JsonNode? artist = null;
+        try
+        {
+            artist = await RequestAsync(HttpMethod.Get, "artists/" + artistUri.Split(':')[^1], null).ConfigureAwait(false);
+        }
+        catch (SpotifyApiException)
+        {
+        }
+        var items = await itemsTask.ConfigureAwait(false);
+        var playlists = items.Count(i => i.Kind == "playlist");
+        var releases = items.Count - playlists;
+        var details = string.Join(" · ", new[]
+        {
+            playlists > 0 ? (playlists == 1 ? "1 playlist" : $"{playlists} playlists") : null,
+            releases > 0 ? (releases == 1 ? "1 lançamento" : $"{releases} lançamentos") : null,
+        }.OfType<string>());
+        return new ContextPage("Artista", artist?["name"]?.GetValue<string>() ?? artistName, null, details,
+            PickImage(artist?["images"], 300) ?? image, items.Count, items, Artist: true);
     }
 
     /// <summary>Playlists da conta. <paramref name="editableOnly"/>: só as suas e as colaborativas (dá para pôr música).</summary>
@@ -906,6 +1115,19 @@ public sealed class SpotifyAccount
             if (page["next"] is null)
                 break;
         }
+        if (!editableOnly)
+        {
+            // Para escolher atalho: as Curtidas primeiro, como na Sua Biblioteca do Spotify.
+            int? total = null;
+            try
+            {
+                total = (await RequestAsync(HttpMethod.Get, "me/tracks?limit=1", null).ConfigureAwait(false))?["total"]?.GetValue<int>();
+            }
+            catch (SpotifyApiException)
+            {
+            }
+            result.Insert(0, LikedItem(total));
+        }
         return result;
     }
 
@@ -931,6 +1153,8 @@ public sealed class SpotifyAccount
     /// <summary>Nome e capa de um link do Spotify (playlist, álbum, artista, música ou episódio) para o atalho.</summary>
     public async Task<ListItem?> ResolveAsync(string uri)
     {
+        if (IsLiked(uri))
+            return LikedItem(null);
         var parts = uri.Split(':');
         if (parts.Length < 3)
             return null;
@@ -1040,6 +1264,262 @@ public sealed class SpotifyAccount
                 await RequestAsync(HttpMethod.Post, $"playlists/{playlist.Id}/tracks", body).ConfigureAwait(false);
             }
         }, "Adicionada em " + playlist.Title).ConfigureAwait(false);
+    }
+
+    // ------------------------------------------------------------------ Salvar em (playlists e Curtidas)
+
+    /// <summary>Snapshot de cada playlist (muda quando ela muda) e as músicas dela, para não baixar de novo à toa.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _snapshots = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Snapshot, HashSet<string> Uris)> _playlistUris = new();
+
+    /// <summary>Onde dá para salvar: as Curtidas e as suas playlists (e as colaborativas), como no "Salvar em" do Spotify.</summary>
+    public async Task<IReadOnlyList<SaveTarget>> GetSaveTargetsAsync()
+    {
+        var me = await UserIdAsync().ConfigureAwait(false);
+        var list = new List<SaveTarget>();
+        int? liked = null;
+        try
+        {
+            liked = (await RequestAsync(HttpMethod.Get, "me/tracks?limit=1", null).ConfigureAwait(false))?["total"]?.GetValue<int>();
+        }
+        catch (SpotifyApiException)
+        {
+        }
+        list.Add(new SaveTarget(LikedUri, "Músicas Curtidas", liked is { } n ? Count(n) : "Playlist", LikedImage, Liked: true));
+        for (var offset = 0; offset < 500; offset += 50)
+        {
+            var page = await RequestAsync(HttpMethod.Get, $"me/playlists?limit=50&offset={offset}", null).ConfigureAwait(false);
+            if (page?["items"] is not JsonArray items || items.Count == 0)
+                break;
+            foreach (var p in items)
+            {
+                if (p?["id"]?.GetValue<string>() is not { } id)
+                    continue;
+                var owner = p["owner"]?["id"]?.GetValue<string>();
+                if (owner != me && p["collaborative"]?.GetValue<bool>() != true)
+                    continue;
+                if (p["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                    _snapshots[id] = snapshot;
+                var count = (p["items"] ?? p["tracks"])?["total"]?.GetValue<int>() ?? 0;
+                list.Add(new SaveTarget(id, p["name"]?.GetValue<string>() ?? "(sem nome)", Count(count), PickImage(p["images"], 64)));
+            }
+            if (page["next"] is null)
+                break;
+        }
+        return list;
+
+        static string Count(int n) => n == 1 ? "1 música" : $"{n} músicas";
+    }
+
+    /// <summary>A música já está aí? Nas playlists, guarda a lista até ela mudar (o snapshot do Spotify diz quando).</summary>
+    public async Task<bool> ContainsAsync(SaveTarget target, string uri, bool fresh = false)
+    {
+        if (target.Liked)
+            return await IsLikedAsync(uri).ConfigureAwait(false) == true;
+        var snapshot = _snapshots.GetValueOrDefault(target.Id) ?? "";
+        if (!fresh && snapshot.Length > 0 && _playlistUris.TryGetValue(target.Id, out var cached) && cached.Snapshot == snapshot)
+            return cached.Uris.Contains(uri);
+        var (rows, _) = await PagedAsync(o => $"playlists/{target.Id}/items?limit=50&offset={o}&fields=total,items(item(uri),track(uri))", 50)
+            .ConfigureAwait(false);
+        var uris = rows.Select(r => (r?["item"] ?? r?["track"])?["uri"]?.GetValue<string>()).OfType<string>().ToHashSet();
+        _playlistUris[target.Id] = (snapshot, uris);
+        return uris.Contains(uri);
+    }
+
+    /// <summary>
+    /// Aplica o que mudou no "Salvar em": adiciona onde marcou e tira de onde desmarcou. Antes de adicionar confere de
+    /// novo (a playlist pode ter mudado no celular): música que já está não entra de novo.
+    /// </summary>
+    public async Task<string?> ApplySaveAsync(string uri, IReadOnlyList<(SaveTarget Target, bool Add)> changes)
+    {
+        if (changes.Count == 0)
+            return null;
+        var added = new List<string>();
+        var removed = new List<string>();
+        var skipped = 0;
+        var error = await RunAsync(async () =>
+        {
+            foreach (var (target, add) in changes)
+            {
+                if (target.Liked)
+                {
+                    await RequestAsync(add ? HttpMethod.Put : HttpMethod.Delete, "me/library?uris=" + Uri.EscapeDataString(uri), null).ConfigureAwait(false);
+                    if (Player?.Track?.Uri == uri)
+                    {
+                        _likedUri = uri;
+                        _liked = add;
+                    }
+                    (add ? added : removed).Add(target.Name);
+                    continue;
+                }
+                if (add && await ContainsAsync(target, uri, fresh: true).ConfigureAwait(false))
+                {
+                    skipped++;
+                    continue;
+                }
+                JsonNode? answer;
+                if (add)
+                    answer = await PlaylistEditAsync(HttpMethod.Post, target.Id, new JsonObject { ["uris"] = new JsonArray(uri) },
+                        new JsonObject { ["uris"] = new JsonArray(uri) }).ConfigureAwait(false);
+                else
+                    answer = await PlaylistEditAsync(HttpMethod.Delete, target.Id,
+                        new JsonObject { ["items"] = new JsonArray(new JsonObject { ["uri"] = uri }) },
+                        new JsonObject { ["tracks"] = new JsonArray(new JsonObject { ["uri"] = uri }) }).ConfigureAwait(false);
+                if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                {
+                    _snapshots[target.Id] = snapshot;
+                    if (_playlistUris.TryGetValue(target.Id, out var cached))
+                    {
+                        var set = new HashSet<string>(cached.Uris);
+                        if (add)
+                            set.Add(uri);
+                        else
+                            set.Remove(uri);
+                        _playlistUris[target.Id] = (snapshot, set);
+                    }
+                }
+                (add ? added : removed).Add(target.Name);
+            }
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        var parts = new List<string>();
+        if (added.Count > 0)
+            parts.Add("Salva em " + (added.Count == 1 ? added[0] : $"{added.Count} lugares"));
+        if (removed.Count > 0)
+            parts.Add((parts.Count > 0 ? "tirada de " : "Tirada de ") + (removed.Count == 1 ? removed[0] : $"{removed.Count} lugares"));
+        if (skipped > 0 && added.Count == 0 && removed.Count == 0)
+            parts.Add("Ela já estava lá");
+        var done = string.Join(" e ", parts);
+        return error is null ? done : done.Length > 0 ? done + ". " + error : error;
+    }
+
+    /// <summary>Mudança numa playlist: rota nova (/items) e, se o Spotify não conhecer, a de antes (/tracks).</summary>
+    /// <summary>Muda a música de lugar na playlist (<paramref name="insertBefore"/> é contado antes de tirar).</summary>
+    public async Task<string?> MoveInPlaylistAsync(string playlistUri, int from, int insertBefore, string okText)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var id = playlistUri.Split(':')[^1];
+        return await RunAsync(async () =>
+        {
+            var body = new JsonObject { ["range_start"] = from, ["insert_before"] = insertBefore, ["range_length"] = 1 };
+            var answer = await PlaylistEditAsync(HttpMethod.Put, id, body, body.DeepClone()).ConfigureAwait(false);
+            if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                _snapshots[id] = snapshot;
+        }, okText).ConfigureAwait(false);
+    }
+
+    /// <summary>Várias músicas de uma vez em cada lugar marcado. Nas playlists, as que já estão lá não entram de novo.</summary>
+    public async Task<string?> SaveManyAsync(IReadOnlyList<string> uris, IReadOnlyList<SaveTarget> targets)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        if (uris.Count == 0 || targets.Count == 0)
+            return null;
+        var names = new List<string>();
+        var skipped = 0;
+        var error = await RunAsync(async () =>
+        {
+            foreach (var target in targets)
+            {
+                if (target.Liked)
+                {
+                    foreach (var chunk in uris.Chunk(40))
+                        await RequestAsync(HttpMethod.Put, "me/library?uris=" + Uri.EscapeDataString(string.Join(",", chunk)), null).ConfigureAwait(false);
+                    names.Add(target.Name);
+                    continue;
+                }
+                await ContainsAsync(target, uris[0], fresh: true).ConfigureAwait(false); // lê a playlist inteira uma vez
+                var already = _playlistUris.TryGetValue(target.Id, out var cached) ? cached.Uris : [];
+                var fresh = uris.Distinct().Where(u => !already.Contains(u)).ToList();
+                skipped += uris.Count - fresh.Count;
+                foreach (var chunk in fresh.Chunk(100))
+                {
+                    var body = new JsonObject { ["uris"] = new JsonArray(chunk.Select(u => (JsonNode)JsonValue.Create(u)!).ToArray()) };
+                    var answer = await PlaylistEditAsync(HttpMethod.Post, target.Id, body, body.DeepClone()).ConfigureAwait(false);
+                    if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                    {
+                        _snapshots[target.Id] = snapshot;
+                        _playlistUris[target.Id] = (snapshot, new HashSet<string>(already.Concat(chunk)));
+                        already = _playlistUris[target.Id].Uris;
+                    }
+                }
+                names.Add(target.Name);
+            }
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        if (error is not null)
+            return error;
+        static string Songs(int n) => n == 1 ? "1 música" : $"{n} músicas";
+        if (names.Count != 1)
+            return $"{Songs(uris.Count)} salvas em {names.Count} lugares" + (skipped > 0 ? " (as que já estavam não repetiram)" : "");
+        var saved = uris.Count - skipped;
+        var already = skipped == 0 ? "" : skipped == 1 ? " (1 já estava lá)" : $" ({skipped} já estavam lá)";
+        return saved == 0 ? $"Já estavam todas em {names[0]}" : (saved == 1 ? "1 música salva" : $"{saved} músicas salvas") + $" em {names[0]}{already}";
+    }
+
+    /// <summary>Tira várias músicas da playlist de uma vez (o Spotify tira todas as vezes que cada uma aparece).</summary>
+    public async Task<string?> RemoveManyFromPlaylistAsync(string playlistUri, string playlistName, IReadOnlyList<string> uris)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var id = playlistUri.Split(':')[^1];
+        var error = await RunAsync(async () =>
+        {
+            foreach (var chunk in uris.Distinct().Chunk(100))
+            {
+                var body = new JsonObject { ["items"] = new JsonArray(chunk.Select(u => (JsonNode)new JsonObject { ["uri"] = u }).ToArray()) };
+                var old = new JsonObject { ["tracks"] = new JsonArray(chunk.Select(u => (JsonNode)new JsonObject { ["uri"] = u }).ToArray()) };
+                var answer = await PlaylistEditAsync(HttpMethod.Delete, id, body, old).ConfigureAwait(false);
+                if (answer?["snapshot_id"]?.GetValue<string>() is { } snapshot)
+                    _snapshots[id] = snapshot;
+            }
+            _playlistUris.TryRemove(id, out _);
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        return error ?? (uris.Count == 1 ? $"1 música tirada de {playlistName}" : $"{uris.Count} músicas tiradas de {playlistName}");
+    }
+
+    /// <summary>Curte (ou tira das Curtidas) várias músicas de uma vez.</summary>
+    public async Task<string?> SetLikedManyAsync(IReadOnlyList<string> uris, bool like)
+    {
+        if (!Connected)
+            return "Conecte o Spotify na página do plugin";
+        var error = await RunAsync(async () =>
+        {
+            foreach (var chunk in uris.Distinct().Chunk(40))
+                await RequestAsync(like ? HttpMethod.Put : HttpMethod.Delete, "me/library?uris=" + Uri.EscapeDataString(string.Join(",", chunk)), null)
+                    .ConfigureAwait(false);
+            if (Player?.Track?.Uri is { } playing && uris.Contains(playing))
+            {
+                _likedUri = playing;
+                _liked = like;
+            }
+        }, null).ConfigureAwait(false);
+        Changed?.Invoke();
+        var count = uris.Count == 1 ? "1 música" : $"{uris.Count} músicas";
+        return error ?? (like ? $"{count} nas Curtidas" : $"{count} fora das Curtidas");
+    }
+
+    /// <summary>Põe várias na fila, na ordem (o Spotify só aceita uma por vez).</summary>
+    public async Task<string?> AddManyToQueueAsync(IReadOnlyList<string> uris)
+    {
+        foreach (var uri in uris)
+            if (await CommandAsync(HttpMethod.Post, "me/player/queue?uri=" + Uri.EscapeDataString(uri), null, null, null).ConfigureAwait(false) is { } error)
+                return error;
+        return uris.Count == 1 ? "Na fila: toca depois desta" : $"{uris.Count} músicas na fila";
+    }
+
+    private async Task<JsonNode?> PlaylistEditAsync(HttpMethod method, string id, JsonNode body, JsonNode oldBody)
+    {
+        try
+        {
+            return await RequestAsync(method, $"playlists/{id}/items", body).ConfigureAwait(false);
+        }
+        catch (SpotifyApiException ex) when (ex.Status == 404)
+        {
+            return await RequestAsync(method, $"playlists/{id}/tracks", oldBody).ConfigureAwait(false);
+        }
     }
 
     /// <summary>A menor imagem com pelo menos <paramref name="min"/> px (o Spotify manda de 64 a 640).</summary>
