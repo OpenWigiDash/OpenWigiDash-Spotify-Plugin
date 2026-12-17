@@ -530,7 +530,7 @@ public sealed class NowPlayingWidget : SpotifyWidgetBase
         "No alto: curtir, adicionar em playlist, letra sincronizada, fila, trocar o aparelho que toca e tela cheia. " +
         "Mostra e controla também o que toca no celular ou em outro aparelho. Curtir, playlist, fila, aparelhos, " +
         "aleatório e repetir pedem a conta (Premium) conectada na página do plugin.",
-        WidgetSize.Small, WidgetSize.Wide, WidgetSize.Large,
+        WidgetSize.Small, WidgetSize.Wide, new WidgetSize(3, 4), WidgetSize.Large,
         new WidgetSize(6, 4), new WidgetSize(6, 6), new WidgetSize(8, 6), new WidgetSize(10, 6), new WidgetSize(10, 8)).WithFullscreen();
 
     private static readonly NowPlaying Sample = new(true, true, "Nome da música", "Artista", false,
@@ -650,7 +650,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         // num arraste longo, a posição de quando ele virou swipe). As barras usam esse ponto de saída: toque ou
         // arraste, o valor vai para onde o dedo soltou. Deslizar não faz nada sozinho: só os botões agem.
         var layout = PlayerLayout.For(Context.PixelSize);
-        var hit = layout.HitTest(touch.X, touch.Y);
+        // No 3x4 a capa abre a tela cheia, mas só quando ela aparece: sem a letra aberta e com algo tocando.
+        var artExpands = layout.Compact && !_showLyrics && (Session.Current.HasSession || IsRemote);
+        var hit = layout.HitTest(touch.X, touch.Y, artExpands);
         switch (touch.Kind)
         {
             case TouchKind.PressStarted:

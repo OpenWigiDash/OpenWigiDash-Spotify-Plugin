@@ -12,7 +12,9 @@ public enum Hit
 
 /// <summary>
 /// Onde fica cada parte do player. O mesmo cálculo serve para desenhar e para achar o toque, em qualquer tamanho:
-/// do 4x2 até a tela cheia (os controles crescem junto, para ficar fácil de acertar com o dedo).
+/// do 4x2 até a tela cheia (os controles crescem junto, para ficar fácil de acertar com o dedo). No 3x4 (quase
+/// quadrado, ~300 px) o player fica <see cref="Compact"/>: ícones do alto espalhados pela largura, controles
+/// centralizados e o volume numa linha própria; a capa também abre a tela cheia.
 /// </summary>
 public sealed record PlayerLayout(
     bool Full,
@@ -40,6 +42,9 @@ public sealed record PlayerLayout(
 {
     public bool TimesBelow => !Wide;
 
+    /// <summary>Player do 3x4: menos largura que o grande, então o volume desce para uma linha só dele.</summary>
+    public bool Compact { get; init; }
+
     private static readonly PlayerLayout Empty = new(false, false, 1, default, default, default, default, default, default, default,
         default, default, default, default, default, default, default, default, default, default, default, default);
 
@@ -47,6 +52,8 @@ public sealed record PlayerLayout(
     {
         float w = size.Width, h = size.Height;
         var wide = w >= h * 1.8f && h < 220;
+        if (!wide && h >= 220 && w >= 240 && w < 300)
+            return CompactFor(w, h);
         var full = wide || (h >= 220 && w >= 300);
         if (!full)
             return Empty;
@@ -131,8 +138,63 @@ public sealed record PlayerLayout(
             seek, shuffle, prev, playRect, next, repeat, volIcon, volBar, volText);
     }
 
-    /// <summary>Qual controle fica em (x, y), com uma folga em volta para o dedo.</summary>
-    public Hit HitTest(int x, int y)
+    /// <summary>
+    /// Layout do 3x4 (~299x290). De cima para baixo: os seis ícones espalhados pela largura (alvos maiores que
+    /// no grande, sem o rótulo SPOTIFY), capa com a música do lado, progresso com os tempos, controles
+    /// centralizados e o volume embaixo.
+    /// </summary>
+    private static PlayerLayout CompactFor(float w, float h)
+    {
+        var s = Math.Min(h / 290f, w / 299f);
+        var pad = 14 * s;
+        var right = w - pad;
+
+        // Ícones do alto, da esquerda para a direita: curtir, playlist, letra, fila, dispositivos, tela cheia.
+        var ic = 24 * s;
+        var igap = (w - pad * 2 - ic * 6) / 5;
+        var top = pad - 2 * s;
+        RectangleF Icon(int i) => new(pad + i * (ic + igap), top, ic, ic);
+        var like = Icon(0);
+        var add = Icon(1);
+        var lyrics = Icon(2);
+        var queue = Icon(3);
+        var devices = Icon(4);
+        var expand = Icon(5);
+        var header = new RectangleF(pad, top, 0, ic);
+
+        var side = Math.Min(92 * s, (w - pad * 3) * 0.4f);
+        var art = new RectangleF(pad, header.Bottom + 10 * s, side, side);
+        var text = RectangleF.FromLTRB(art.Right + 12 * s, art.Top, right, art.Bottom);
+
+        // Volume na última linha; os controles logo acima; o progresso entre a capa e os controles.
+        var vy = h - pad - 9 * s;
+        var spk = 18 * s;
+        var volIcon = new RectangleF(pad, vy - spk / 2, spk, spk);
+        var volText = new RectangleF(right - 30 * s, vy - 10 * s, 30 * s, 20 * s);
+        var volBar = RectangleF.FromLTRB(volIcon.Right + 10 * s, vy - 2.5f * s, volText.Left - 10 * s, vy + 2.5f * s);
+
+        float play = 48 * s, icon = 22 * s, small = 19 * s, gap = 18 * s;
+        var cy = vy - 22 * s - play / 2;
+        var x = (w - (small * 2 + icon * 2 + play + gap * 4)) / 2;
+        var shuffle = new RectangleF(x, cy - small / 2, small, small);
+        var prev = new RectangleF(shuffle.Right + gap, cy - icon / 2, icon, icon);
+        var playRect = new RectangleF(prev.Right + gap, cy - play / 2, play, play);
+        var next = new RectangleF(playRect.Right + gap, cy - icon / 2, icon, icon);
+        var repeat = new RectangleF(next.Right + gap, cy - small / 2, small, small);
+
+        var seekY = Math.Max(art.Bottom + 16 * s, playRect.Top - 16 * s - 24 * s);
+        var seek = new RectangleF(pad, seekY, w - pad * 2, 5 * s);
+        var lyricsArea = RectangleF.FromLTRB(pad, header.Bottom + 8 * s, right, seek.Top - 12 * s);
+
+        return new PlayerLayout(true, false, s, art, text, header, like, add, lyrics, queue, devices, expand, lyricsArea,
+            seek, shuffle, prev, playRect, next, repeat, volIcon, volBar, volText) { Compact = true };
+    }
+
+    /// <summary>
+    /// Qual controle fica em (x, y), com uma folga em volta para o dedo. No 3x4 a capa também é o botão de tela
+    /// cheia (<paramref name="artExpands"/>: só quando a capa aparece, sem a letra aberta e com algo tocando).
+    /// </summary>
+    public Hit HitTest(int x, int y, bool artExpands = false)
     {
         if (!Full)
             return Hit.None;
@@ -152,6 +214,7 @@ public sealed record PlayerLayout(
         if (Grow(VolumeIcon, slack).Contains(x, y)) return Hit.VolumeIcon;
         if (RectangleF.FromLTRB(VolumeBar.Left - 6, VolumeBar.Top - 22 * Scale, Math.Max(VolumeBar.Right, VolumeText.Right) + 6, VolumeBar.Bottom + 22 * Scale).Contains(x, y)) return Hit.VolumeBar;
         if (RectangleF.FromLTRB(Seek.Left - 6, Seek.Top - 22 * Scale, Seek.Right + 6, Seek.Bottom + 24 * Scale).Contains(x, y)) return Hit.Seek;
+        if (Compact && artExpands && Art.Contains(x, y)) return Hit.Expand;
         return Hit.None;
     }
 

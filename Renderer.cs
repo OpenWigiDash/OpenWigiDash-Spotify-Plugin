@@ -119,7 +119,7 @@ public static partial class Renderer
             g.FillRectangle(bg, 0, 0, w, h);
 
         var labelColor = FromHsl(tint.GetHue(), Math.Max(0.6f, tint.GetSaturation()), 0.7f);
-        var big = l.Wide ? 1f : 1.15f;
+        var big = l.Wide ? 1f : l.Compact ? 0.85f : 1.15f;
         using var label = Font(theme, 11 * s * big, bold: true);
         var titleText = Fallback(np.Title, "Sem título");
         var subText = string.IsNullOrWhiteSpace(np.Album) || np.Album == np.Title ? np.Artist : $"{np.Artist} · {np.Album}";
@@ -154,6 +154,8 @@ public static partial class Renderer
         else
         {
             DrawArt(g, np.Art, Rectangle.Round(l.Art), (int)(10 * s));
+            if (l.Compact)
+                DrawArtExpandBadge(g, l.Art, pressed == Hit.Expand, s);
             if (lyricsOpen)
             {
                 DrawLyrics(g, theme, l.LyricsArea, view, s);
@@ -189,7 +191,7 @@ public static partial class Renderer
                 {
                     using var dev = Font(theme, 11.5f * s, bold: true);
                     var text = "Tocando em " + device;
-                    var dw = Math.Min(g.MeasureString(text, dev).Width + 2, l.Seek.Width - 200 * s);
+                    var dw = Math.Min(g.MeasureString(text, dev).Width + 2, l.Seek.Width - (l.Compact ? 90 : 200) * s);
                     var di = dev.Height * 0.9f;
                     var dx = l.Seek.X + (l.Seek.Width - dw - di - 6 * s) / 2;
                     DrawGlyph(g, Glyph.Devices, new RectangleF(dx, ty + (dev.Height - di) / 2, di, di), Accent);
@@ -232,6 +234,18 @@ public static partial class Renderer
 
         var toastArea = l.Wide ? l.Text : RectangleF.FromLTRB(0, l.Art.Bottom - 40 * s, w, l.Seek.Top - 4 * s);
         DrawToast(g, theme, view.Toast, toastArea, s);
+    }
+
+    /// <summary>Selo de "expandir" no canto da capa do 3x4: avisa que tocar na capa abre a tela cheia.</summary>
+    private static void DrawArtExpandBadge(Graphics g, RectangleF art, bool pressed, float s)
+    {
+        var size = 24 * s;
+        var box = new RectangleF(art.Right - size - 6 * s, art.Bottom - size - 6 * s, size, size);
+        using (var brush = new SolidBrush(pressed ? Color.FromArgb(230, 60, 60, 60) : Color.FromArgb(210, 0, 0, 0)))
+            FillRound(g, brush, box, 6 * s);
+        var inner = box;
+        inner.Inflate(-5 * s, -5 * s);
+        DrawGlyph(g, Glyph.Expand, inner, Text);
     }
 
     // ------------------------------------------------------------------ Letra
