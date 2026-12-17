@@ -233,6 +233,86 @@ public class LongPressTests
         Assert.False(probe.Open);
     }
 
+    /// <summary>Widget de teste que abre a tela da lista (como a Fila do player) pelo menu ou num toque.</summary>
+    private sealed class BrowseProbe(IWidgetContext context) : SpotifyInstanceBase(context)
+    {
+        public bool Full;
+        public override ValueTask<WidgetFrame> RenderAsync(RenderReason reason, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Renderer.RenderButton(Context.PixelSize, Context.Theme, Glyph.Queue, "fila", null, false));
+        public override async ValueTask OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
+        {
+            if (touch.Kind == TouchKind.Tap)
+                await OpenBrowseRootAsync(DevicesUri, "Tocar em", null, Full);
+        }
+        public override ValueTask OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken) { Full = fullscreen; return ValueTask.CompletedTask; }
+        protected override IReadOnlyList<SheetAction>? LongPressActions() => BrowseOpen || Full ? null : [new("fila", "Fila", Glyph.Queue), new("x", "X", Glyph.Heart)];
+        protected override bool SheetStaysFullscreen(string key) => key == "fila";
+        protected override async Task<string?> RunSheetActionAsync(string key)
+        {
+            await OpenBrowseRootAsync(DevicesUri, "Tocar em", null, Full);
+            return null;
+        }
+        public bool Browsing => BrowseOpen;
+    }
+
+    private static async Task TapAt(IWidgetInstance w, int x, int y)
+    {
+        foreach (var k in new[] { TouchKind.PressStarted, TouchKind.PressEnded, TouchKind.Tap })
+            await w.OnTouchAsync(Touch(k, x, y), default);
+    }
+
+    [Fact]
+    public async Task Fila_pelo_menu_abre_na_tela_da_playlist_e_fechar_volta_ao_tamanho_pequeno()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(198, 143));
+        var probe = new BrowseProbe(context);
+        IWidgetInstance w = probe;
+        await w.OnTouchAsync(Touch(TouchKind.PressStarted, 50, 50), default);
+        await w.OnTouchAsync(Touch(TouchKind.LongPress, 50, 50, 1), default);
+        await w.OnFullscreenChangedAsync(true, default);
+        panel.Size = new PixelSize(1016, 592);
+        await w.OnTouchAsync(Touch(TouchKind.PressEnded, 50, 50), default);
+        await w.OnTouchAsync(Touch(TouchKind.Tap, 50, 50), default);
+        await Choose(w, 0);
+        Assert.True(probe.Browsing);
+        Assert.Equal([true], panel.FullscreenRequests); // a tela cheia do menu passou para a lista
+        var frame = await w.RenderAsync(RenderReason.Requested, default);
+        Assert.Equal(1016, frame.Size.Width);
+
+        await TapAt(w, 976, 34); // X no canto
+        Assert.False(probe.Browsing);
+        Assert.Equal([true, false], panel.FullscreenRequests);
+        Assert.False(probe.Full);
+    }
+
+    [Fact]
+    public async Task Lista_aberta_do_player_em_tela_cheia_fecha_e_continua_em_tela_cheia()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(1016, 592));
+        var probe = new BrowseProbe(context) { Full = true };
+        IWidgetInstance w = probe;
+        await TapAt(w, 500, 300);
+        Assert.True(probe.Browsing);
+        await TapAt(w, 40, 34); // voltar
+        Assert.False(probe.Browsing);
+        Assert.Empty(panel.FullscreenRequests);
+        Assert.True(probe.Full);
+    }
+
+    [Fact]
+    public async Task Lista_aberta_num_toque_no_card_pequeno_entra_e_sai_da_tela_cheia()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(198, 143));
+        var probe = new BrowseProbe(context);
+        IWidgetInstance w = probe;
+        await TapAt(w, 50, 50);
+        Assert.True(probe.Browsing);
+        Assert.True(probe.Full);
+        panel.Size = new PixelSize(1016, 592);
+        await w.OnFullscreenChangedAsync(false, default); // saiu pelo painel: a lista some junto
+        Assert.False(probe.Browsing);
+    }
+
     [Fact]
     public void Letra_quebra_linha_longa_e_pagina()
     {
@@ -311,5 +391,65 @@ public class MoveAndSelectTests
         Assert.Equal(1, changes.Count);
         Assert.Equal("p2", changes[0].Target.Id);
         Assert.True(changes[0].Add);
+    }
+}
+
+public class QueueAndDevicesScreenTests
+{
+    private static ListItem Q(string id, string kind, int index, long ms = 180000) =>
+        new("spotify:track:" + id, id, "", null, kind == "current", kind, index, null, new TrackMeta(new List<string> { "Art" }, "Al", ms, null, 0));
+
+    private static readonly OpenWigi.Sdk.PixelSize Full = new(1016, 592);
+
+    [Fact]
+    public void Fila_mostra_a_atual_no_cabecalho_e_conta_as_proximas()
+    {
+        var items = new List<ListItem> { Q("h1", "history", -1), Q("h2", "history", -1), Q("agora", "current", -1), Q("n1", "queue", 0), Q("n2", "queue", 1) };
+        var page = BrowseLogic.QueuePage(items, null);
+        Assert.Equal("agora", page.Title);
+        Assert.Equal("Art", page.Owner);
+        Assert.Equal("2 próximas, 6 min · 2 já tocaram", BrowseLogic.Summary(page));
+        Assert.Equal("Nada tocando agora", BrowseLogic.QueuePage(new List<ListItem>(), null).Title);
+    }
+
+    [Fact]
+    public void Fila_e_aparelhos_nao_tem_ordenar_nem_filtrar()
+    {
+        var items = new List<ListItem> { Q("agora", "current", -1), Q("n1", "queue", 0) };
+        var queue = new BrowseState(SpotifyInstanceBase.QueueUri, "Fila", null, BrowseLogic.QueuePage(items, null), null);
+        var l = BrowseLayout.For(Full, queue, 2, true);
+        Assert.True(l.Sort.IsEmpty);
+        Assert.True(l.Filter.IsEmpty);
+        Assert.False(l.View.IsEmpty);   // lista, compacta ou capas
+        Assert.False(l.Shuffle.IsEmpty);
+        Assert.True(BrowseLogic.IsSelectable(queue, items[1]));
+
+        var devices = new List<ListItem> { new("d1", "iPhone", "Celular", null, true, "Smartphone"), new("d2", "PC", "Este PC", null, false, "local") };
+        var dpage = BrowseLogic.DevicesPage(devices);
+        Assert.Equal("iPhone", dpage.Title);
+        Assert.Equal("Tocando em", dpage.Label);
+        var dst = new BrowseState(SpotifyInstanceBase.DevicesUri, "Tocar em", null, dpage, null);
+        var dl = BrowseLayout.For(Full, dst, 2, false);
+        Assert.True(dl.Sort.IsEmpty && dl.Filter.IsEmpty && dl.View.IsEmpty && dl.Shuffle.IsEmpty);
+        Assert.True(dl.Columns.IsEmpty);
+        // Um toque perto do canto de cima à esquerda (onde um retângulo vazio "cresceria") não vira botão.
+        Assert.Equal(BrowseHit.None, dl.HitTest(2, 2, dst).Hit);
+        var row = dl.Cells[1];
+        Assert.Equal(BrowseHit.Row, dl.HitTest((int)(row.X + row.Width / 2), (int)(row.Y + row.Height / 2), dst).Hit);
+        Assert.False(BrowseLogic.IsTrack(dst, devices[0]));
+    }
+
+    [Fact]
+    public void Telas_da_fila_e_aparelhos_desenham_sem_erro()
+    {
+        var items = new List<ListItem> { Q("h1", "history", -1), Q("agora", "current", -1), Q("n1", "queue", 0) };
+        var queue = new BrowseState(SpotifyInstanceBase.QueueUri, "Fila", null, BrowseLogic.QueuePage(items, null), null);
+        foreach (var mode in new[] { BrowseMode.List, BrowseMode.Compact, BrowseMode.Grid })
+        {
+            var frame = Renderer.RenderBrowse(Full, new OpenWigi.Sdk.WidgetTheme(), new BrowseFrame(queue with { Mode = mode }, "spotify:track:agora", true, false, false, BrowseHit.None, -1, null));
+            Assert.Equal(1016, frame.Size.Width);
+        }
+        var devices = new BrowseState(SpotifyInstanceBase.DevicesUri, "Tocar em", null, BrowseLogic.DevicesPage(new List<ListItem>()), null);
+        Assert.Equal(592, Renderer.RenderBrowse(Full, new OpenWigi.Sdk.WidgetTheme(), new BrowseFrame(devices, null, true, true, false, BrowseHit.None, -1, null)).Size.Height);
     }
 }

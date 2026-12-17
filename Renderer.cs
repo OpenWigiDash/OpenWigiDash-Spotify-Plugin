@@ -76,13 +76,6 @@ public static partial class Renderer
         g.Clear(Background);
         var np = view.Np;
 
-        if (view.Overlay is { } overlay)
-        {
-            DrawList(g, theme, size, overlay, view.PressedRow, view.Pressed);
-            DrawToast(g, theme, view.Toast, new RectangleF(0, h * 0.75f, w, h * 0.15f), Math.Min(h / 592f, w / 1016f) * 1.6f);
-            return ToFrame(bmp);
-        }
-
         if (!np.HasSession)
         {
             DrawEmpty(g, theme, w, h);
@@ -328,107 +321,9 @@ public static partial class Renderer
             DrawText(g, np.Artist, af, Muted, new RectangleF(tx, pad + art / 2 + 1, w - tx - pad, af.Height + 2));
             top = pad + art + 8 * s;
         }
-        var view = new PlayerView(np, now, default, Hit.None, true, lyrics, null, true, fullscreen, null, -1, null);
+        var view = new PlayerView(np, now, default, Hit.None, true, lyrics, null, true, fullscreen, null);
         DrawLyrics(g, theme, RectangleF.FromLTRB(pad, top, w - pad, h - pad * 0.6f), view, s * 1.15f);
         return ToFrame(bmp);
-    }
-
-    // ------------------------------------------------------------------ Listas (playlists, dispositivos, fila)
-
-    private static void DrawList(Graphics g, WidgetTheme theme, PixelSize size, OverlayState overlay, int pressedRow, Hit pressed)
-    {
-        var l = ListLayout.For(size);
-        var s = l.Scale;
-        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, size.Width, size.Height), Color.FromArgb(34, 30, 40), Color.FromArgb(14, 14, 16), 60f))
-            g.FillRectangle(bg, 0, 0, size.Width, size.Height);
-
-        using var titleFont = Font(theme, 22 * s, bold: true);
-        using var subFont = Font(theme, 13 * s);
-        DrawText(g, overlay.Title, titleFont, Text, l.Title with { Height = titleFont.Height + 2 });
-        DrawText(g, overlay.Subtitle, subFont, Muted, new RectangleF(l.Title.X, l.Title.Y + titleFont.Height, l.Title.Width, subFont.Height + 2));
-        DrawIcon(g, Glyph.Close, l.Close, pressed == Hit.ListClose, Text, s);
-
-        using var rowFont = Font(theme, 16 * s, bold: true);
-        using var countFont = Font(theme, 12.5f * s);
-        var body = RectangleF.FromLTRB(l.Rows[0].X, l.Rows[0].Y, size.Width - l.Rows[0].X, l.Prev.Top);
-        if (overlay.Error is { } error)
-        {
-            DrawText(g, error, rowFont, Muted, body, center: true, vcenter: true, wrap: true);
-            return;
-        }
-        if (overlay.Items is not { } items)
-        {
-            DrawText(g, "Carregando...", rowFont, Muted, body, center: true, vcenter: true);
-            return;
-        }
-        if (items.Count == 0)
-        {
-            var empty = overlay.Kind switch
-            {
-                OverlayKind.Devices => "Nenhum aparelho com o Spotify aberto agora.",
-                OverlayKind.Queue => "A fila está vazia.",
-                OverlayKind.Browse => "Nada para mostrar aqui.",
-                _ => "Você não tem playlists onde dá para adicionar música.",
-            };
-            DrawText(g, empty, rowFont, Muted, body, center: true, vcenter: true, wrap: true);
-            return;
-        }
-
-        var start = overlay.Page * l.PerPage;
-        using var rowBrush = new SolidBrush(Color.FromArgb(40, 255, 255, 255));
-        using var activeBrush = new SolidBrush(Color.FromArgb(46, 30, 215, 96));
-        using var pressedBrush = new SolidBrush(Color.FromArgb(90, 30, 215, 96));
-        for (var i = 0; i < l.PerPage && start + i < items.Count; i++)
-        {
-            var item = items[start + i];
-            var r = l.Rows[i];
-            FillRound(g, i == pressedRow ? pressedBrush : item.Active ? activeBrush : rowBrush, r, 10 * s);
-            var thumb = r.Height - 16 * s;
-            var box = new RectangleF(r.X + 8 * s, r.Y + 8 * s, thumb, thumb);
-            if (item.Kind == "playall")
-            {
-                DrawPlayBadge(g, box, false, false); // bolinha verde do Spotify
-            }
-            else if (ImageCache.Shared.Get(item.ImageUrl) is { } image)
-            {
-                DrawArt(g, image, Rectangle.Round(box), (int)(6 * s));
-            }
-            else
-            {
-                using (var holder = new SolidBrush(Color.FromArgb(60, 255, 255, 255)))
-                    FillRound(g, holder, box, 6 * s);
-                var glyph = overlay.Kind == OverlayKind.Devices ? DeviceGlyph(item.Kind) : item.Kind switch
-                {
-                    "playall" => Glyph.Play,
-                    "back" => Glyph.ChevronLeft,
-                    _ => Glyph.Note,
-                };
-                var gi = box;
-                gi.Inflate(-thumb * 0.24f, -thumb * 0.24f);
-                DrawGlyph(g, glyph, gi, item.Active ? Accent : Muted);
-            }
-            var tx = box.Right + 12 * s;
-            var tw = r.Right - tx - 12 * s;
-            var ty = r.Y + (r.Height - rowFont.Height - countFont.Height) / 2;
-            if (item.Kind is "album" or "playlist")
-            {
-                // Abre outra lista: seta à direita, como no Spotify.
-                var cs = r.Height * 0.32f;
-                DrawGlyph(g, Glyph.ChevronRight, new RectangleF(r.Right - cs - 12 * s, r.Y + (r.Height - cs) / 2, cs, cs), Muted);
-                tw -= cs + 10 * s;
-            }
-            DrawText(g, item.Title, rowFont, item.Active || item.Kind == "playall" ? Accent : item.Kind == "history" ? Color.FromArgb(185, 185, 185) : Text, new RectangleF(tx, ty, tw, rowFont.Height + 2));
-            DrawText(g, item.Subtitle, countFont, Muted, new RectangleF(tx, ty + rowFont.Height, tw, countFont.Height + 2));
-        }
-
-        var pages = (items.Count + l.PerPage - 1) / l.PerPage;
-        if (pages > 1)
-        {
-            using var navFont = Font(theme, 15 * s, bold: true);
-            DrawNav(g, l.Prev, "Anterior", Glyph.ChevronLeft, navFont, overlay.Page > 0, pressed == Hit.ListPrev, s, left: true);
-            DrawNav(g, l.Next, "Próxima", Glyph.ChevronRight, navFont, overlay.Page < pages - 1, pressed == Hit.ListNext, s, left: false);
-            DrawText(g, $"Página {overlay.Page + 1} de {pages}", countFont, Muted, l.PageText, center: true, vcenter: true);
-        }
     }
 
     /// <summary>
@@ -716,24 +611,6 @@ public static partial class Renderer
         return ToFrame(bmp);
     }
 
-    private static void DrawNav(Graphics g, RectangleF r, string text, Glyph glyph, Font font, bool enabled, bool pressed, float s, bool left)
-    {
-        using (var brush = new SolidBrush(pressed ? Color.FromArgb(80, 255, 255, 255) : Color.FromArgb(enabled ? 40 : 15, 255, 255, 255)))
-            FillRound(g, brush, r, r.Height / 2);
-        var color = enabled ? Text : Dim;
-        var icon = r.Height * 0.32f;
-        var iy = r.Y + (r.Height - icon) / 2;
-        if (left)
-        {
-            DrawGlyph(g, glyph, new RectangleF(r.X + 16 * s, iy, icon, icon), color);
-            DrawText(g, text, font, color, RectangleF.FromLTRB(r.X + 22 * s + icon, r.Y, r.Right - 8 * s, r.Bottom), vcenter: true);
-        }
-        else
-        {
-            DrawGlyph(g, glyph, new RectangleF(r.Right - 16 * s - icon, iy, icon, icon), color);
-            DrawText(g, text, font, color, RectangleF.FromLTRB(r.X + 8 * s, r.Y, r.Right - 22 * s - icon, r.Bottom), vcenter: true, right: true);
-        }
-    }
 
     // ------------------------------------------------------------------ Peças do player
 

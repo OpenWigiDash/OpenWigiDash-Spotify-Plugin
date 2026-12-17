@@ -201,7 +201,7 @@ public abstract partial class SpotifyInstanceBase
     private int _sheetGeneration;
 
     /// <summary>Alguma camada (menu, "Salvar em", letra) está por cima da tela do widget.</summary>
-    protected bool LayerOpen => _sheet is not null || _save is not null || _lyricsPage is not null;
+    protected bool LayerOpen => _sheet is not null || _save is not null || _lyricsPage is not null || _browse is not null;
 
     /// <summary>Abre o menu de um item por cima da tela (que já está em tela cheia); fechar volta para ela.</summary>
     protected void ShowItemSheet(ActionSheetState state, Func<string, Task<string?>> run)
@@ -225,6 +225,9 @@ public abstract partial class SpotifyInstanceBase
         _saveClosed = null;
         _saveManyDone = null;
         _lyricsPage = null;
+        _browse = null;
+        _browseBack.Clear();
+        _browseExitOnClose = false;
     }
 
     private static string? WebLink(string uri)

@@ -33,6 +33,11 @@ public sealed record BrowseState(string Uri, string Title, string? ImageUrl, Con
     public bool Selecting => Selected is not null;
 
     public bool Artist => Page?.Artist ?? Uri.Contains(":artist:", StringComparison.Ordinal);
+    public bool IsQueue => Uri == SpotifyInstanceBase.QueueUri;
+    public bool IsDevices => Uri == SpotifyInstanceBase.DevicesUri;
+
+    /// <summary>Fila ou aparelhos: a ordem é a do player, sem ordenar nem filtrar.</summary>
+    public bool Plain => IsQueue || IsDevices;
     public bool Album => Uri.Contains(":album:", StringComparison.Ordinal);
     public bool Liked => SpotifyAccount.IsLiked(Uri);
 }
@@ -43,6 +48,48 @@ public sealed record BrowseFrame(BrowseState State, string? CurrentUri, bool Con
 
 public static class BrowseLogic
 {
+    /// <summary>A linha é uma música (segurar abre o menu dela).</summary>
+    public static bool IsTrack(BrowseState st, ListItem item) => item.Kind == "track" || (st.IsQueue && item.Kind is "history" or "current" or "queue");
+
+    /// <summary>Dá para marcar no modo de seleção (músicas do Spotify; podcast e arquivo local não).</summary>
+    public static bool IsSelectable(BrowseState st, ListItem item) =>
+        IsTrack(st, item) && (!st.IsQueue || item.Id.StartsWith("spotify:track:", StringComparison.Ordinal));
+
+    /// <summary>Tela da fila: a música tocando no cabeçalho; na lista, as que tocaram, a atual e as próximas.</summary>
+    public static ContextPage QueuePage(IReadOnlyList<ListItem> items, TrackInfo? track)
+    {
+        ListItem? current = null;
+        foreach (var i in items)
+            if (i.Kind == "current")
+                current = i;
+        var next = items.Where(i => i.Kind == "queue").ToList();
+        var played = items.Count(i => i.Kind == "history");
+        var ms = next.Sum(i => i.Meta?.DurationMs ?? 0);
+        var t = TimeSpan.FromMilliseconds(ms);
+        var time = ms <= 0 ? "" : t.TotalHours >= 1 ? $", cerca de {(int)t.TotalHours} h {t.Minutes} min" : $", {Math.Max(1, t.Minutes)} min";
+        var parts = new List<string> { (next.Count == 1 ? "1 próxima" : $"{next.Count} próximas") + time };
+        if (played > 0)
+            parts.Add(played == 1 ? "1 já tocou" : $"{played} já tocaram");
+        var cover = current is not null && track?.Uri == current.Id ? track.ImageUrl ?? current.ImageUrl : current?.ImageUrl;
+        var artists = current?.Meta is { Artists.Count: > 0 } m ? string.Join(", ", m.Artists) : null;
+        return current is null
+            ? new ContextPage("Fila", "Nada tocando agora", null, string.Join(" · ", parts), null, items.Count, items, Plain: true)
+            : new ContextPage("Fila · tocando agora", current.Title, artists, string.Join(" · ", parts), cover, items.Count, items, Plain: true);
+    }
+
+    /// <summary>Tela dos aparelhos: onde está tocando no cabeçalho e os aparelhos com o Spotify aberto.</summary>
+    public static ContextPage DevicesPage(IReadOnlyList<ListItem> items)
+    {
+        ListItem? active = null;
+        foreach (var i in items)
+            if (i.Active)
+                active ??= i;
+        var count = items.Count == 1 ? "1 aparelho com o Spotify aberto" : $"{items.Count} aparelhos com o Spotify aberto";
+        return active is null
+            ? new ContextPage("Tocar em", "Escolha o aparelho", null, count, null, items.Count, items, Plain: true)
+            : new ContextPage("Tocando em", active.Title, null, count, null, items.Count, items, Plain: true);
+    }
+
     /// <summary>
     /// Nova ordem depois de mover a música da posição <paramref name="from"/> para antes de <paramref name="before"/>
     /// (posições reais da playlist, como o Spotify conta).
@@ -190,7 +237,7 @@ public static class BrowseLogic
     /// <summary>"74 músicas, cerca de 4 h 30 min", como no cabeçalho do Spotify.</summary>
     public static string Summary(ContextPage page)
     {
-        if (page.Artist)
+        if (page.Artist || page.Plain)
             return page.Details ?? "";
         var count = page.Total == 1 ? "1 música" : $"{page.Total} músicas";
         var ms = page.Items.Sum(i => i.Meta?.DurationMs ?? 0);
@@ -280,14 +327,15 @@ public sealed class BrowseLayout
         float ActionY(bool withHeader) => withHeader ? 64 * s + 128 * s + 12 * s : 62 * s;
         var ay = ActionY(header);
         var play = new RectangleF(pad, ay, 52 * s, 52 * s);
-        var shuffle = new RectangleF(play.Right + 14 * s, ay + 9 * s, 34 * s, 34 * s);
-        var locateRect = locate ? new RectangleF(shuffle.Right + 16 * s, ay + 10 * s, 150 * s, 32 * s) : RectangleF.Empty;
-        var view = new RectangleF(w - pad - 52 * s, ay + 10 * s, 52 * s, 32 * s);
-        var filter = new RectangleF(view.Left - 10 * s - 190 * s, ay + 10 * s, 190 * s, 32 * s);
-        var sort = new RectangleF(filter.Left - 10 * s - 220 * s, ay + 10 * s, 220 * s, 32 * s);
+        // Fila e aparelhos: sem ordenar nem filtrar (a ordem é a do player); aparelhos sem aleatório nem modo de exibição.
+        var shuffle = st.IsDevices ? RectangleF.Empty : new RectangleF(play.Right + 14 * s, ay + 9 * s, 34 * s, 34 * s);
+        var locateRect = locate && !shuffle.IsEmpty ? new RectangleF(shuffle.Right + 16 * s, ay + 10 * s, 150 * s, 32 * s) : RectangleF.Empty;
+        var view = st.IsDevices ? RectangleF.Empty : new RectangleF(w - pad - 52 * s, ay + 10 * s, 52 * s, 32 * s);
+        var filter = st.Plain ? RectangleF.Empty : new RectangleF(view.Left - 10 * s - 190 * s, ay + 10 * s, 190 * s, 32 * s);
+        var sort = st.Plain ? RectangleF.Empty : new RectangleF(filter.Left - 10 * s - 220 * s, ay + 10 * s, 220 * s, 32 * s);
 
         var footerY = h - 14 * s - 48 * s;
-        var columnsShown = st.Mode != BrowseMode.Grid && !st.Artist;
+        var columnsShown = st.Mode != BrowseMode.Grid && !st.Artist && !st.IsDevices;
 
         List<RectangleF> CellsFor(bool withHeader)
         {
@@ -411,11 +459,11 @@ public sealed class BrowseLayout
             return RowsAndFooter(x, y);
         }
         if (Grow(Play, slack).Contains(x, y)) return (BrowseHit.Play, -1);
-        if (Grow(Shuffle, slack).Contains(x, y)) return (BrowseHit.Shuffle, -1);
+        if (!Shuffle.IsEmpty && Grow(Shuffle, slack).Contains(x, y)) return (BrowseHit.Shuffle, -1);
         if (!Locate.IsEmpty && Grow(Locate, slack / 2).Contains(x, y)) return (BrowseHit.Locate, -1);
-        if (Grow(Sort, slack / 2).Contains(x, y)) return (BrowseHit.Sort, -1);
-        if (Grow(Filter, slack / 2).Contains(x, y)) return (BrowseHit.Filter, -1);
-        if (Grow(View, slack / 2).Contains(x, y)) return (BrowseHit.View, -1);
+        if (!Sort.IsEmpty && Grow(Sort, slack / 2).Contains(x, y)) return (BrowseHit.Sort, -1);
+        if (!Filter.IsEmpty && Grow(Filter, slack / 2).Contains(x, y)) return (BrowseHit.Filter, -1);
+        if (!View.IsEmpty && Grow(View, slack / 2).Contains(x, y)) return (BrowseHit.View, -1);
         return RowsAndFooter(x, y);
     }
 
@@ -501,7 +549,10 @@ public static partial class Renderer
             // Capa grande (redonda no artista), tipo, título enorme e a linha de detalhes.
             using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0)))
                 FillRound(g, shadow, new RectangleF(l.Cover.X + 3 * s, l.Cover.Y + 5 * s, l.Cover.Width, l.Cover.Height), st.Artist ? l.Cover.Width / 2 : 6 * s);
-            DrawArt(g, ImageCache.Shared.Get(cover), Rectangle.Round(l.Cover), st.Artist ? (int)(l.Cover.Width / 2) : (int)(5 * s));
+            if (st.IsDevices)
+                DrawDeviceBox(g, l.Cover, page?.Items.FirstOrDefault(i => i.Active)?.Kind, true, s);
+            else
+                DrawArt(g, ImageCache.Shared.Get(cover), Rectangle.Round(l.Cover), st.Artist ? (int)(l.Cover.Width / 2) : (int)(5 * s));
             var t = l.HeaderText;
             using var labelFont = Font(theme, 14 * s);
             DrawText(g, page?.Label ?? (st.Artist ? "Artista" : st.Album ? "Álbum" : "Playlist"), labelFont, Text,
@@ -565,6 +616,8 @@ public static partial class Renderer
         {
             // Botão verde, aleatório, "tocando agora" e os botões de ordenar, filtrar e exibir.
             DrawPlayBadge(g, l.Play, f.ContextPlaying && !f.Paused, f.Pressed == BrowseHit.Play);
+            if (!l.Shuffle.IsEmpty)
+            {
             if (f.Pressed == BrowseHit.Shuffle)
                 using (var p = new SolidBrush(Color.FromArgb(50, 255, 255, 255)))
                     g.FillEllipse(p, Inset(l.Shuffle, -0.15f));
@@ -572,6 +625,7 @@ public static partial class Renderer
             if (f.Shuffle)
                 using (var dot = new SolidBrush(Accent))
                     g.FillEllipse(dot, l.Shuffle.X + l.Shuffle.Width / 2 - 2.5f * s, l.Shuffle.Bottom + 1 * s, 5 * s, 5 * s);
+            }
 
             using var chipFont = Font(theme, 14 * s, bold: true);
             if (!l.Locate.IsEmpty)
@@ -580,6 +634,8 @@ public static partial class Renderer
                 DrawBars(g, new RectangleF(l.Locate.X + 12 * s, l.Locate.Y + 9 * s, 14 * s, 14 * s), true);
                 DrawText(g, "Tocando agora", chipFont, Accent, RectangleF.FromLTRB(l.Locate.X + 32 * s, l.Locate.Y, l.Locate.Right - 8 * s, l.Locate.Bottom), vcenter: true);
             }
+            if (!l.Sort.IsEmpty)
+            {
             var sortText = BrowseLogic.SortLabel(st, st.Sort) + (st.Sort == BrowseSort.Custom ? "" : st.Descending ? " ↓" : " ↑");
             DrawChip(g, l.Sort, f.Pressed == BrowseHit.Sort || st.Menu == BrowseMenu.Sort, false, s);
             DrawSortIcon(g, new RectangleF(l.Sort.X + 11 * s, l.Sort.Y + 9 * s, 14 * s, 14 * s), Text);
@@ -592,10 +648,14 @@ public static partial class Renderer
             DrawFunnel(g, new RectangleF(l.Filter.X + 11 * s, l.Filter.Y + 9 * s, 14 * s, 14 * s), filterColor);
             DrawText(g, BrowseLogic.FilterLabel(st), chipFont, filterColor, RectangleF.FromLTRB(l.Filter.X + 32 * s, l.Filter.Y, l.Filter.Right - 26 * s, l.Filter.Bottom), vcenter: true);
             DrawCaret(g, l.Filter, filterColor, s);
+            }
 
-            DrawChip(g, l.View, f.Pressed == BrowseHit.View || st.Menu == BrowseMenu.View, false, s);
-            DrawModeIcon(g, new RectangleF(l.View.X + 10 * s, l.View.Y + 8 * s, 16 * s, 16 * s), st.Mode, Text, s);
-            DrawCaret(g, l.View, Text, s);
+            if (!l.View.IsEmpty)
+            {
+                DrawChip(g, l.View, f.Pressed == BrowseHit.View || st.Menu == BrowseMenu.View, false, s);
+                DrawModeIcon(g, new RectangleF(l.View.X + 10 * s, l.View.Y + 8 * s, 16 * s, 16 * s), st.Mode, Text, s);
+                DrawCaret(g, l.View, Text, s);
+            }
         }
 
         using var rowFont = Font(theme, 16 * s);
@@ -611,7 +671,10 @@ public static partial class Renderer
         }
         else if (items.Count == 0)
         {
-            DrawText(g, st.Filter is null ? "Nada para mostrar aqui." : "Nada com esse filtro.", rowFont, Muted, l.Body, center: true, vcenter: true);
+            var empty = st.IsQueue ? "A fila está vazia. Toque algo no Spotify."
+                : st.IsDevices ? "Nenhum aparelho com o Spotify aberto. Abra o Spotify no celular ou no PC."
+                : st.Filter is null ? "Nada para mostrar aqui." : "Nada com esse filtro.";
+            DrawText(g, empty, rowFont, Muted, l.Body, center: true, vcenter: true, wrap: true);
         }
         else
         {
@@ -636,7 +699,7 @@ public static partial class Renderer
             for (var i = 0; i < l.Cells.Count && start + i < items.Count; i++)
             {
                 var item = items[start + i];
-                var active = item.Id == f.CurrentUri;
+                var active = st.IsDevices ? item.Active : st.IsQueue ? item.Kind == "current" : item.Id == f.CurrentUri;
                 var pressed = f.Pressed == BrowseHit.Row && f.PressedArg == i;
                 if (st.Mode == BrowseMode.Grid)
                     DrawTile(g, theme, l.Cells[i], item, active, pressed, f, st, s);
@@ -646,7 +709,7 @@ public static partial class Renderer
 
             using var rangeFont = Font(theme, 13.5f * s);
             var last = Math.Min(items.Count, start + l.Cells.Count);
-            var noun = st.Artist ? "" : " músicas";
+            var noun = st.Artist ? "" : st.IsDevices ? (items.Count == 1 ? " aparelho" : " aparelhos") : " músicas";
             DrawText(g, $"{start + 1}–{last} de {items.Count}{noun}", rangeFont, Muted, l.Range, vcenter: true);
             if (l.Pages > 1)
             {
@@ -679,12 +742,12 @@ public static partial class Renderer
         var s = l.S;
         var x = l.Pad;
         var right = w - l.Pad;
-        var num = st.Artist ? 0 : 48 * s;
+        var num = st.Artist || st.IsDevices ? 0 : 48 * s;
         var coverW = st.Mode == BrowseMode.Compact ? 0 : 42 * s;
         var text = x + num + (coverW > 0 ? coverW + 12 * s : 0);
-        var dur = st.Artist ? 0 : 64 * s;
+        var dur = st.Artist || st.IsDevices ? 0 : 64 * s;
         var avail = right - dur - text - 12 * s;
-        var albumW = st.Artist || st.Album ? 0 : avail * (st.Mode == BrowseMode.Compact ? 0.3f : 0.36f);
+        var albumW = st.Artist || st.Album || st.IsDevices ? 0 : avail * (st.Mode == BrowseMode.Compact ? 0.3f : 0.36f);
         var artistW = st.Mode == BrowseMode.Compact && !st.Artist ? avail * 0.28f : 0;
         var titleW = avail - albumW - artistW - (albumW > 0 ? 16 * s : 0) - (artistW > 0 ? 16 * s : 0);
         var artistX = text + titleW + 16 * s;
@@ -710,6 +773,14 @@ public static partial class Renderer
         }
     }
 
+    /// <summary>Quadrado com o desenho do aparelho (celular, PC, caixa, TV) no lugar da capa.</summary>
+    private static void DrawDeviceBox(Graphics g, RectangleF r, string? kind, bool active, float s)
+    {
+        using (var b = new SolidBrush(active ? Color.FromArgb(40, 30, 215, 96) : Color.FromArgb(40, 255, 255, 255)))
+            FillRound(g, b, r, Math.Max(4 * s, r.Width * 0.06f));
+        DrawGlyph(g, DeviceGlyph(kind), Inset(r, 0.24f), active ? Accent : Text);
+    }
+
     private static void DrawRow(Graphics g, RectangleF r, ListItem item, int index, bool active, bool pressed, BrowseFrame f,
         BrowseState st, Cols c, Font rowFont, Font subFont, float s)
     {
@@ -717,7 +788,8 @@ public static partial class Renderer
         if (pressed || selected)
             using (var b = new SolidBrush(Color.FromArgb(selected ? 30 : 40, selected ? 30 : 255, selected ? 215 : 255, selected ? 96 : 255)))
                 FillRound(g, b, r, 6 * s);
-        var title = active ? Accent : Text;
+        var played = st.IsQueue && item.Kind == "history";
+        var title = active ? Accent : played ? Muted : Text;
         if (st.Selecting && c.Num > 0)
         {
             var d = Math.Min(r.Height * 0.5f, 24 * s);
@@ -726,17 +798,25 @@ public static partial class Renderer
         else if (c.Num > 0)
         {
             var numBox = new RectangleF(r.X, r.Y, c.Num - 10 * s, r.Height);
-            if (active && f.ContextPlaying && !f.Paused)
+            // Na fila o número é a posição entre as próximas (1 = a seguinte); as que tocaram ficam sem número.
+            var number = !st.IsQueue ? (index + 1).ToString(CultureInfo.InvariantCulture)
+                : item.Kind == "queue" ? (item.Index + 1).ToString(CultureInfo.InvariantCulture) : "";
+            if (active && ((f.ContextPlaying && !f.Paused) || st.IsQueue))
                 DrawBars(g, new RectangleF(numBox.Right - 16 * s, r.Y + (r.Height - 16 * s) / 2, 16 * s, 16 * s), true);
             else
-                DrawText(g, (index + 1).ToString(CultureInfo.InvariantCulture), subFont, active ? Accent : Muted, numBox, right: true, vcenter: true);
+                DrawText(g, number, subFont, active ? Accent : Muted, numBox, right: true, vcenter: true);
         }
         if (c.Cover > 0)
         {
             var box = new RectangleF(r.X + c.Num, r.Y + (r.Height - c.Cover) / 2, c.Cover, c.Cover);
-            DrawArt(g, ImageCache.Shared.Get(item.ImageUrl), Rectangle.Round(box), (int)(4 * s));
+            if (st.IsDevices)
+                DrawDeviceBox(g, box, item.Kind, active, s);
+            else
+                DrawArt(g, ImageCache.Shared.Get(item.ImageUrl), Rectangle.Round(box), (int)(4 * s));
         }
         var artists = item.Meta is { Artists.Count: > 0 } m && !st.Artist ? string.Join(", ", m.Artists) : item.Subtitle;
+        if (played)
+            artists = "Já tocou · " + artists;
         var titleRight = c.Text + c.TitleW;
         if (st.Artist)
         {

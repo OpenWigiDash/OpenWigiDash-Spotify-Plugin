@@ -28,7 +28,7 @@ public sealed record TrackMeta(IReadOnlyList<string> Artists, string Album, long
 public sealed record SaveTarget(string Id, string Name, string Subtitle, string? ImageUrl, bool Liked = false);
 
 public sealed record ContextPage(string Label, string Title, string? Owner, string? Details, string? ImageUrl, int Total,
-    IReadOnlyList<ListItem> Items, bool Artist = false);
+    IReadOnlyList<ListItem> Items, bool Artist = false, bool Plain = false);
 
 /// <summary>Faixa tocando agora, como a API do Spotify conhece.</summary>
 public sealed record TrackInfo(string Uri, string Title, string Artists, string Album, TimeSpan Duration, string? ImageUrl, string? Url, bool? Liked);
