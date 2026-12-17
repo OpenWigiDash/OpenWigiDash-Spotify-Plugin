@@ -29,6 +29,13 @@ Fechar ou sozinho depois de 12 s sem toque).
 | Aparelhos | Ver aparelhos, tocar neste PC, tocar/pausar |
 | Jam / QR | Copiar o link, QR em tela cheia e trocar entre Jam, música tocando e link fixo |
 
+### Segurar uma música numa lista
+
+Na tela da playlist, do álbum, das Curtidas, do artista e na fila do player, segure uma música para abrir o menu dela:
+tocar em seguida (fila), curtir ou tirar das Curtidas, salvar em outra playlist, tirar desta playlist (só nas suas
+ou colaborativas), ver a letra (página por página), ir para o artista, ir para o álbum e copiar o link. Num álbum ou
+playlist da página do artista: tocar, tocar aleatório, abrir e copiar o link. Fechar o menu volta para a lista.
+
 ## Conta do Spotify
 
 Sem conta, o plugin já mostra e controla o Spotify deste PC pela mídia do Windows (tocar, pausar, pular, barra de

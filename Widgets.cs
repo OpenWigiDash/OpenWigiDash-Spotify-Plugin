@@ -64,7 +64,7 @@ internal static class ManifestExtensions
 }
 
 /// <summary>Instância que redesenha sempre que a música, a conta ou uma capa muda.</summary>
-public abstract class SpotifyInstanceBase : IWidgetInstance
+public abstract partial class SpotifyInstanceBase : IWidgetInstance
 {
     private string? _toast;
     private DateTimeOffset _toastUntil;
@@ -75,6 +75,7 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
         Session.Changed += OnChanged;
         Account.Changed += OnOtherChanged;
         ImageCache.Shared.Changed += OnOtherChanged;
+        Lyrics.Shared.Changed += OnLyricsChanged;
         _ = Session.EnsureStartedAsync();
     }
 
@@ -121,6 +122,12 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
     {
         if (!Asleep)
             Context.RequestRender();
+    }
+
+    private void OnLyricsChanged()
+    {
+        if (_lyricsPage is not null)
+            OnOtherChanged();
     }
 
     private void OnOtherChanged()
@@ -227,6 +234,10 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask<WidgetFrame> IWidgetInstance.RenderAsync(RenderReason reason, CancellationToken cancellationToken)
     {
+        if (_save is { } save)
+            return Renderer.RenderSave(Context.PixelSize, Context.Theme, new SaveFrame(save, _saveHit, _saveArg, Toast));
+        if (_lyricsPage is { } lyrics)
+            return RenderLyricsLayer(lyrics);
         if (_sheet is { } sheet)
             return Renderer.RenderActionSheet(Context.PixelSize, Context.Theme, sheet, _sheetPressed, Toast);
         var frame = await RenderAsync(reason, cancellationToken).ConfigureAwait(false);
@@ -235,6 +246,16 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask IWidgetInstance.OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
+        if (_save is not null)
+        {
+            await OnSaveTouchAsync(touch).ConfigureAwait(false);
+            return;
+        }
+        if (_lyricsPage is not null)
+        {
+            OnLyricsTouch(touch);
+            return;
+        }
         if (_sheet is not null)
         {
             await OnSheetTouchAsync(touch, cancellationToken).ConfigureAwait(false);
@@ -277,7 +298,7 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask IWidgetInstance.OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken)
     {
-        if (_sheet is not null || _sheetOwnsFullscreen)
+        if ((_sheet is not null && _sheetRun is null) || _sheetOwnsFullscreen)
         {
             // A tela cheia é do menu: o widget por baixo continua achando que está pequeno.
             if (!fullscreen)
@@ -289,6 +310,14 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
             Context.RequestRender();
             return;
         }
+        if (!fullscreen && LayerOpen)
+        {
+            // Saiu da tela cheia: menu da lista, "Salvar em" e letra só existem lá.
+            var closed = _saveClosed;
+            ClearLayers();
+            if (closed is not null)
+                await closed().ConfigureAwait(false);
+        }
         await OnFullscreenChangedAsync(fullscreen, cancellationToken).ConfigureAwait(false);
         Context.RequestRender();
     }
@@ -298,6 +327,7 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
     private async Task OpenSheetAsync(IReadOnlyList<SheetAction> actions)
     {
         _sheet = SheetHeader(actions);
+        _sheetRun = null;
         _sheetPressed = -2;
         _sheetTouchedAt = Context.Host.Time.GetUtcNow();
         Context.RequestRender();
@@ -306,18 +336,18 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
         if (!_sheetMadeFullscreen)
             _sheetOwnsFullscreen = false;
         Context.RequestRender();
-        _ = AutoCloseAsync(_sheet);
+        _ = AutoCloseAsync(++_sheetGeneration);
     }
 
     /// <summary>Sem toque por 12 s, o menu fecha sozinho (o painel fica na parede, ninguém vai fechar).</summary>
-    private async Task AutoCloseAsync(ActionSheetState sheet)
+    private async Task AutoCloseAsync(int generation)
     {
         try
         {
-            while (ReferenceEquals(_sheet, sheet) || (_sheet is not null && _sheet.Actions == sheet.Actions))
+            while (_sheet is not null && generation == _sheetGeneration)
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), Context.Host.Time, Context.Stopping).ConfigureAwait(false);
-                if (_sheet is not null && Context.Host.Time.GetUtcNow() - _sheetTouchedAt > TimeSpan.FromSeconds(12))
+                if (_sheet is not null && generation == _sheetGeneration && Context.Host.Time.GetUtcNow() - _sheetTouchedAt > TimeSpan.FromSeconds(12))
                 {
                     await CloseSheetAsync().ConfigureAwait(false);
                     return;
@@ -332,6 +362,7 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
     private async Task CloseSheetAsync()
     {
         _sheet = null;
+        _sheetRun = null;
         _sheetPressed = -2;
         if (_sheetMadeFullscreen)
         {
@@ -380,6 +411,20 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
                 return;
             case TouchKind.Tap when hit == -1:
                 await CloseSheetAsync().ConfigureAwait(false);
+                return;
+            case TouchKind.Tap when hit >= 0 && hit == _sheetDownIndex && _sheetRun is { } run:
+                // Menu de um item da lista: fecha e a ação roda (a lista continua por baixo).
+                var itemKey = sheet.Actions[hit].Key;
+                await CloseSheetAsync().ConfigureAwait(false);
+                try
+                {
+                    ShowToast(await run(itemKey).ConfigureAwait(false));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    LogLayerError(ex);
+                    ShowToast("Não deu certo, tente de novo");
+                }
                 return;
             case TouchKind.Tap when hit >= 0 && hit == _sheetDownIndex:
                 var key = sheet.Actions[hit].Key;
@@ -430,6 +475,7 @@ public abstract class SpotifyInstanceBase : IWidgetInstance
         Session.Changed -= OnChanged;
         Account.Changed -= OnOtherChanged;
         ImageCache.Shared.Changed -= OnOtherChanged;
+        Lyrics.Shared.Changed -= OnLyricsChanged;
         return ValueTask.CompletedTask;
     }
 
@@ -498,15 +544,8 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     private bool _showLyrics;
     private bool _fullscreen;
     private bool _overlayMadeFullscreen;
-    private SaveState? _save;               // "Salvar em" aberto
-    private readonly object _saveGate = new();
-    private SaveHit _saveHit;
-    private int _saveArg = -1;
-    private int _saveDownX, _saveDownY;
-    private float _saveMoved;
-    private (SaveHit Hit, int Arg) _saveDownHit;
-    private DateTimeOffset _saveSwipedAt;
     private OverlayState? _overlay;
+    private bool _listLongPressed;
     private int _volumeBeforeMute = 50;
 
     public NowPlayingInstance(IWidgetContext context) : base(context)
@@ -581,8 +620,6 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         var volume = remote is null
             ? SpotifyVolume.Current
             : new VolumeState(remote.SupportsVolume && remote.VolumePercent is { } v ? v / 100f : null, false);
-        if (_save is { } save)
-            return ValueTask.FromResult(Renderer.RenderSave(Context.PixelSize, Context.Theme, new SaveFrame(save, _saveHit, _saveArg, Toast)));
         var view = new PlayerView(np, now, volume, _pressed, _showLyrics, lyrics, Account.Track?.Liked, Account.Connected, _fullscreen,
             _overlay, _pressedRow, Toast, player?.Shuffle, player?.Repeat, remote?.DeviceName);
         return ValueTask.FromResult(Renderer.RenderNowPlaying(Context.PixelSize, Context.Theme, view));
@@ -600,8 +637,6 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             _lyricsFromSheet = false;
             // Saiu da tela cheia (pelo host ou pelo botão): as listas só existem lá.
             _overlay = null;
-            lock (_saveGate)
-                _save = null;
             _overlayMadeFullscreen = false;
         }
         return ValueTask.CompletedTask;
@@ -609,11 +644,6 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
 
     public override async ValueTask OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
-        if (_save is not null)
-        {
-            await OnSaveTouchAsync(touch).ConfigureAwait(false);
-            return;
-        }
         if (_overlay is not null)
         {
             await OnListTouchAsync(touch).ConfigureAwait(false);
@@ -796,14 +826,6 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
 
     // ------------------------------------------------------------------ Salvar em
 
-    private void UpdateSave(Guid id, Func<SaveState, SaveState> change)
-    {
-        lock (_saveGate)
-            if (_save is { } save && save.Id == id)
-                _save = change(save);
-        Context.RequestRender();
-    }
-
     private async Task OpenSaveAsync(TrackInfo track)
     {
         if (!_fullscreen && await Context.RequestFullscreenAsync(true, Context.Stopping).ConfigureAwait(false))
@@ -811,140 +833,16 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             _fullscreen = true;
             _overlayMadeFullscreen = true;
         }
-        var id = Guid.NewGuid();
-        lock (_saveGate)
-            _save = new SaveState(id, track.Uri, track.Title, track.Artists, track.ImageUrl, null,
-                new Dictionary<string, bool>(), new Dictionary<string, bool>());
-        Context.RequestRender();
-        IReadOnlyList<SaveTarget> targets;
-        try
+        await OpenSavePanelAsync(track, async () =>
         {
-            targets = await Account.GetSaveTargetsAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            UpdateSave(id, s => s with { Error = ex is SpotifyApiException ? ex.Message : "Não deu para carregar suas playlists" });
-            return;
-        }
-        // As Curtidas o plugin já sabe: entram marcadas na hora.
-        UpdateSave(id, s => track.Liked is { } liked
-            ? (s with { Targets = targets }).WithHas(SpotifyAccount.LikedUri, liked)
-            : s with { Targets = targets });
-        // Confere cada lugar (3 por vez); o círculo aparece quando chega a resposta.
-        await Parallel.ForEachAsync(targets.Where(t => !(t.Liked && track.Liked is not null)), new ParallelOptions { MaxDegreeOfParallelism = 3 },
-            async (t, _) =>
+            // Abriu a tela cheia só para o "Salvar em": volta ao card.
+            if (_overlayMadeFullscreen)
             {
-                try
-                {
-                    var has = await Account.ContainsAsync(t, track.Uri).ConfigureAwait(false);
-                    UpdateSave(id, s => s.WithHas(t.Id, has));
-                }
-                catch (Exception)
-                {
-                    // Sem resposta: fica "conferindo"; ao salvar, o plugin confere de novo antes de adicionar.
-                }
-            }).ConfigureAwait(false);
-    }
-
-    private async Task CloseSaveAsync(string? toast)
-    {
-        lock (_saveGate)
-            _save = null;
-        (_saveHit, _saveArg) = (SaveHit.None, -1);
-        if (_overlayMadeFullscreen)
-        {
-            _overlayMadeFullscreen = false;
-            if (await Context.RequestFullscreenAsync(false, Context.Stopping).ConfigureAwait(false))
-                _fullscreen = false;
-        }
-        ShowToast(toast);
-        Context.RequestRender();
-    }
-
-    private async Task OnSaveTouchAsync(TouchEvent touch)
-    {
-        var st = _save!;
-        var targets = st.Targets ?? [];
-        var layout = SaveLayout.For(Context.PixelSize, targets.Count, st.Page);
-        var (hit, arg) = layout.HitTest(touch.X, touch.Y);
-        var now = Context.Host.Time.GetUtcNow();
-        if (touch.Kind != TouchKind.PressStarted)
-            _saveMoved = Math.Max(_saveMoved, MathF.Sqrt(MathF.Pow(touch.X - _saveDownX, 2) + MathF.Pow(touch.Y - _saveDownY, 2)));
-        switch (touch.Kind)
-        {
-            case TouchKind.PressStarted:
-                (_saveDownX, _saveDownY, _saveMoved, _saveDownHit) = (touch.X, touch.Y, 0, (hit, arg));
-                (_saveHit, _saveArg) = (hit, arg);
-                Context.RequestRender();
-                return;
-            case TouchKind.PressProgress:
-                if (_saveHit != SaveHit.None && BrowseGesture.IsDrag(_saveMoved, layout.S))
-                {
-                    (_saveHit, _saveArg) = (SaveHit.None, -1);
-                    Context.RequestRender();
-                }
-                return;
-            case TouchKind.PressEnded:
-                (_saveHit, _saveArg) = (SaveHit.None, -1);
-                Context.RequestRender();
-                return;
-            case TouchKind.SwipeLeft or TouchKind.SwipeUp:
-                _saveSwipedAt = now;
-                UpdateSave(st.Id, s => s with { Page = Math.Min(s.Page + 1, layout.Pages - 1) });
-                return;
-            case TouchKind.SwipeRight or TouchKind.SwipeDown:
-                _saveSwipedAt = now;
-                UpdateSave(st.Id, s => s with { Page = Math.Max(s.Page - 1, 0) });
-                return;
-            case TouchKind.Tap:
-                break;
-            default:
-                return;
-        }
-        // Arrastar não marca playlist sem querer (mesma regra da tela da playlist).
-        var gesture = BrowseGesture.Classify(touch.X - _saveDownX, touch.Y - _saveDownY, _saveMoved, layout.S, now - _saveSwipedAt);
-        if (gesture != BrowseGestureKind.Tap)
-        {
-            if (gesture is BrowseGestureKind.Next or BrowseGestureKind.Prev)
-            {
-                _saveSwipedAt = now;
-                UpdateSave(st.Id, s => s with { Page = Math.Clamp(s.Page + (gesture == BrowseGestureKind.Next ? 1 : -1), 0, layout.Pages - 1) });
+                _overlayMadeFullscreen = false;
+                if (await Context.RequestFullscreenAsync(false, Context.Stopping).ConfigureAwait(false))
+                    _fullscreen = false;
             }
-            return;
-        }
-        if (st.Saving)
-            return;
-        switch (hit)
-        {
-            case SaveHit.Close or SaveHit.Cancel:
-                await CloseSaveAsync(null).ConfigureAwait(false);
-                break;
-            case SaveHit.Prev:
-                UpdateSave(st.Id, s => s with { Page = Math.Max(s.Page - 1, 0) });
-                break;
-            case SaveHit.Next:
-                UpdateSave(st.Id, s => s with { Page = Math.Min(s.Page + 1, layout.Pages - 1) });
-                break;
-            case SaveHit.PageNum:
-                UpdateSave(st.Id, s => s with { Page = arg });
-                break;
-            case SaveHit.Row when _saveDownHit == (hit, arg):
-                var index = Math.Clamp(st.Page, 0, layout.Pages - 1) * layout.Rows.Count + arg;
-                if (index < targets.Count)
-                    UpdateSave(st.Id, s => s.Toggle(targets[index].Id));
-                break;
-            case SaveHit.Done:
-                var changes = st.Changes();
-                if (changes.Count == 0)
-                {
-                    await CloseSaveAsync(null).ConfigureAwait(false);
-                    break;
-                }
-                UpdateSave(st.Id, s => s with { Saving = true });
-                var result = await Account.ApplySaveAsync(st.Uri, changes).ConfigureAwait(false);
-                await CloseSaveAsync(result).ConfigureAwait(false);
-                break;
-        }
+        }).ConfigureAwait(false);
     }
 
     private async Task CloseListAsync(string? toast)
@@ -975,6 +873,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         switch (touch.Kind)
         {
             case TouchKind.PressStarted:
+                _listLongPressed = false;
                 _pressed = hit;
                 _pressedRow = rowValid ? row : -1;
                 Context.RequestRender();
@@ -983,6 +882,16 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
                 _pressed = Hit.None;
                 _pressedRow = -1;
                 Context.RequestRender();
+                break;
+            case TouchKind.LongPress when rowValid && overlay.Kind == OverlayKind.Queue:
+                // Segurar uma música da fila: menu da música (curtir, salvar em, letra...).
+                _listLongPressed = true;
+                _pressed = Hit.None;
+                _pressedRow = -1;
+                await OpenTrackMenuAsync(overlay.Items![index], new TrackMenuOptions()).ConfigureAwait(false);
+                break;
+            case TouchKind.Tap when _listLongPressed:
+                _listLongPressed = false; // o toque longo não vale como toque (não pula para a música)
                 break;
             case TouchKind.Tap when hit == Hit.ListClose:
                 await CloseListAsync(null).ConfigureAwait(false);
@@ -1027,7 +936,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
 
     protected override IReadOnlyList<SheetAction>? LongPressActions()
     {
-        if (_overlay is not null || _save is not null || _fullscreen || PlayerLayout.For(Context.PixelSize).Full)
+        if (_overlay is not null || _fullscreen || PlayerLayout.For(Context.PixelSize).Full)
             return null;
         return
         [
@@ -1318,6 +1227,7 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
         switch (touch.Kind)
         {
             case TouchKind.PressStarted:
+                _rowLongPressed = false;
                 (_downX, _downY, _moved, _downHit) = (touch.X, touch.Y, 0, (hit, arg));
                 (_hit, _hitArg) = (hit, arg);
                 Context.RequestRender();
@@ -1343,7 +1253,18 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 if (st.PageIndex > 0)
                     Show(st with { PageIndex = st.PageIndex - 1 });
                 return;
-            case TouchKind.Tap or TouchKind.LongPress:
+            case TouchKind.LongPress when st.Menu == BrowseMenu.None && hit == BrowseHit.Row && _downHit == (hit, arg)
+                                          && !BrowseGesture.IsDrag(_moved, layout.S):
+                // Segurar uma linha: menu daquela música (ou álbum/playlist), sem tocar nada.
+                _rowLongPressed = true;
+                (_hit, _hitArg) = (BrowseHit.None, -1);
+                Context.RequestRender();
+                await OpenRowMenuAsync(st, layout, arg).ConfigureAwait(false);
+                return;
+            case TouchKind.Tap when _rowLongPressed:
+                _rowLongPressed = false;
+                return;
+            case TouchKind.Tap:
                 break;
             default:
                 return;
@@ -1433,6 +1354,72 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
                 }
                 break;
         }
+    }
+
+    private bool _rowLongPressed;
+
+    private async Task OpenRowMenuAsync(BrowseState st, BrowseLayout layout, int row)
+    {
+        var items = BrowseLogic.Visible(st);
+        var index = layout.Start(Math.Clamp(st.PageIndex, 0, layout.Pages - 1)) + row;
+        if (index >= items.Count)
+            return;
+        var item = items[index];
+        if (item.Kind == "track")
+        {
+            await OpenTrackMenuAsync(item, new TrackMenuOptions(
+                PlaylistUri: st.Uri.StartsWith("spotify:playlist:", StringComparison.Ordinal) ? st.Uri : null,
+                PlaylistName: st.Page?.Title ?? st.Title,
+                InLiked: st.Liked,
+                Open: async (uri, title, image) =>
+                {
+                    if (_browse is { } now)
+                        _back.Push(now);
+                    await OpenAsync(uri, title, image).ConfigureAwait(false);
+                },
+                Removed: RemoveFromView)).ConfigureAwait(false);
+            return;
+        }
+        if (item.Kind is not ("album" or "playlist"))
+            return;
+        if (!await RequireAccountAsync().ConfigureAwait(false))
+            return;
+        // Álbum ou playlist na página do artista.
+        SheetAction[] actions =
+        [
+            new("play", "Tocar", Glyph.Play, false, "Na ordem"),
+            new("shuffle", "Tocar aleatório", Glyph.Shuffle),
+            new("open", item.Kind == "album" ? "Ver o álbum" : "Ver a playlist", Glyph.Queue, false, "Escolher o que tocar"),
+            new("copy", "Copiar o link", Glyph.Link, false, "Para mandar no WhatsApp"),
+        ];
+        ShowItemSheet(new ActionSheetState(item.Title, item.Subtitle, item.ImageUrl, null, actions), async key =>
+        {
+            switch (key)
+            {
+                case "play" or "shuffle":
+                    return await Account.PlayUriAsync(item.Id, key == "shuffle").ConfigureAwait(false);
+                case "open":
+                    if (_browse is { } now)
+                        _back.Push(now);
+                    await OpenAsync(item.Id, item.Title, item.ImageUrl).ConfigureAwait(false);
+                    return null;
+                case "copy":
+                    return await CopyLinkAsync(item.Id).ConfigureAwait(false);
+            }
+            return null;
+        });
+    }
+
+    /// <summary>A música saiu da playlist (ou das Curtidas): some da tela sem recarregar tudo.</summary>
+    private void RemoveFromView(string uri)
+    {
+        if (_browse is not { Page: { } page } st)
+            return;
+        var items = page.Items.Where(i => i.Id != uri).ToList();
+        var page2 = page with { Items = items, Total = Math.Max(0, page.Total - (page.Items.Count - items.Count)) };
+        var next = st with { Page = page2 };
+        var layout = LayoutFor(next);
+        Show(next with { PageIndex = Math.Min(next.PageIndex, layout.Pages - 1) });
     }
 
     /// <summary>Um comando por vez: dois toques rápidos não mandam duas vezes.</summary>

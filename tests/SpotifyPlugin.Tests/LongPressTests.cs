@@ -176,4 +176,74 @@ public class LongPressTests
         await w.OnFullscreenChangedAsync(false, default); // o aviso atrasado não muda nada
         Assert.False(probe.Full);
     }
+
+    /// <summary>Lista de teste: segurar uma linha abre o menu do item por cima, já em tela cheia.</summary>
+    private sealed class ListProbe(IWidgetContext context) : SpotifyInstanceBase(context)
+    {
+        public List<string> Ran = [];
+        public int Taps;
+        public override ValueTask<WidgetFrame> RenderAsync(RenderReason reason, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Renderer.RenderButton(Context.PixelSize, Context.Theme, Glyph.Queue, "lista", null, false));
+        public override ValueTask OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
+        {
+            if (touch.Kind == TouchKind.LongPress)
+                ShowItemSheet(new ActionSheetState("Música", "Artista", null, null,
+                    [new("a", "A", Glyph.Heart), new("b", "B", Glyph.Plus)]), key => { Ran.Add(key); return Task.FromResult<string?>(null); });
+            else if (touch.Kind == TouchKind.Tap)
+                Taps++;
+            return ValueTask.CompletedTask;
+        }
+        public bool Open => LayerOpen;
+    }
+
+    [Fact]
+    public async Task Segurar_linha_abre_menu_do_item_sem_mexer_na_tela_cheia()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(1016, 592));
+        var probe = new ListProbe(context);
+        IWidgetInstance w = probe;
+        await w.OnTouchAsync(Touch(TouchKind.PressStarted, 300, 300), default);
+        await w.OnTouchAsync(Touch(TouchKind.LongPress, 300, 300, 1), default);
+        Assert.True(probe.Open);
+        await w.OnTouchAsync(Touch(TouchKind.PressEnded, 300, 300), default);
+        await w.OnTouchAsync(Touch(TouchKind.Tap, 300, 300), default); // o toque que abriu
+        Assert.Empty(probe.Ran);
+        Assert.Equal(0, probe.Taps); // não tocou a música por baixo
+
+        await Choose(w, 1);
+        Assert.Equal(["b"], probe.Ran);
+        Assert.False(probe.Open); // menu fechou: a lista continua
+        Assert.Empty(panel.FullscreenRequests); // a lista já estava em tela cheia: nada de sair e entrar
+    }
+
+    [Fact]
+    public async Task Fechar_o_menu_do_item_volta_para_a_lista()
+    {
+        var (context, panel) = FakePanel.Create(new PixelSize(1016, 592));
+        var probe = new ListProbe(context);
+        IWidgetInstance w = probe;
+        await w.OnTouchAsync(Touch(TouchKind.LongPress, 300, 300, 1), default);
+        foreach (var k in new[] { TouchKind.PressStarted, TouchKind.PressEnded, TouchKind.Tap })
+            await w.OnTouchAsync(Touch(k, 500, 590), default);
+        Assert.False(probe.Open);
+        Assert.Empty(probe.Ran);
+        Assert.Empty(panel.FullscreenRequests);
+        await w.OnTouchAsync(Touch(TouchKind.LongPress, 300, 300, 1), default);
+        await w.OnFullscreenChangedAsync(false, default); // o painel saiu da tela cheia: o menu some junto
+        Assert.False(probe.Open);
+    }
+
+    [Fact]
+    public void Letra_quebra_linha_longa_e_pagina()
+    {
+        var l = LyricsPageLayout.For(new PixelSize(1016, 592));
+        var longLine = string.Join(" ", Enumerable.Repeat("palavra", 30));
+        var lyrics = new LyricsResult("t|a", [new(null, "curta"), new(null, ""), new(null, longLine)], false, false, false);
+        var lines = l.Lines(lyrics, new WidgetTheme());
+        Assert.Equal("curta", lines[0]);
+        Assert.True(lines.Count > 2); // a longa virou várias, a vazia saiu
+        Assert.Equal(1, l.HitTest(200, 591, 1016));
+        Assert.Equal(2, l.HitTest(800, 591, 1016));
+        Assert.Equal(-1, l.HitTest((int)l.Close.X + 20, (int)l.Close.Y + 20, 1016));
+    }
 }
