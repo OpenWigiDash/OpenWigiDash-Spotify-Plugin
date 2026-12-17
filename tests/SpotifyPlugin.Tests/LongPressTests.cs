@@ -485,13 +485,15 @@ public class ButtonThemeAndMuteTests
     [Fact]
     public void Muting_in_the_Spotify_app_shows_muted_on_the_Dash()
     {
-        var mixer = new VolumeState(0.8f, false);
+        var mixer = new VolumeState(0.16f, false);
         Assert.True(NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 0)).Muted);
-        Assert.Equal(0.8f, NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 0)).Level);
         Assert.False(NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 35)).Muted);
-        // Celular em 0 não é o Spotify deste PC.
+        // A barra é a do app (50% no app = metade da barra), não o volume do Spotify no mixer do Windows.
+        Assert.Equal(0.5f, NowPlayingInstance.LocalVolume(mixer, Player("Computer", true, 50)).Level);
+        // Celular em 0 não é o Spotify deste PC: vale o mixer.
         Assert.False(NowPlayingInstance.LocalVolume(mixer, Player("Smartphone", false, 0)).Muted);
-        Assert.False(NowPlayingInstance.LocalVolume(mixer, null).Muted);
+        Assert.Equal(0.16f, NowPlayingInstance.LocalVolume(mixer, Player("Smartphone", false, 0)).Level);
+        Assert.Equal(mixer, NowPlayingInstance.LocalVolume(mixer, null));
         // Mudo do mixer continua valendo.
         Assert.True(NowPlayingInstance.LocalVolume(mixer with { Muted = true }, Player("Computer", true, 35)).Muted);
     }

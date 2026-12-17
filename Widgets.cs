@@ -581,6 +581,8 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     {
         var now = Context.Host.Time.GetUtcNow();
         var render = false;
+        // A barra de volume segue a do app: lê a conta a cada 1,5 s (em vez de 3 s) enquanto o player está acordado.
+        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1.5));
         // Guarda o volume do app enquanto não está mudo, para o toque no alto-falante voltar a ele.
         if (Account.Player is { VolumePercent: int appVolume } p && IsThisPc(p))
         {
@@ -777,20 +779,31 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             ShowToast(await Account.SetVolumeAsync((int)Math.Round(fraction * 100)).ConfigureAwait(false));
             return;
         }
+        if (IsThisPc(Account.Player))
+        {
+            // A barra é a mesma do app: muda o volume do app pela conta. Se o mixer do Windows estava mudo, solta,
+            // senão a barra anda e nada sai.
+            var percent = (int)Math.Round(fraction * 100);
+            ShowToast(await Account.SetVolumeAsync(percent).ConfigureAwait(false));
+            if (percent > 0 && SpotifyVolume.Current.Muted)
+                await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
+            Context.RequestRender();
+            return;
+        }
         await Task.Run(() => SpotifyVolume.SetLevel(MathF.Round(fraction * 100) / 100)).ConfigureAwait(false);
-        // Mexer na barra com o app mudo também solta o mudo do app, senão a barra anda e continua sem som.
-        if (fraction > 0 && AppMuted(Account.Player))
-            ShowToast(await Account.SetVolumeAsync(_volumeBeforeMute > 0 ? _volumeBeforeMute : 50).ConfigureAwait(false));
         Context.RequestRender();
     }
 
     /// <summary>
-    /// O mudo do próprio app do Spotify (o alto-falante dele) não passa pelo mixer do Windows: o app só zera o volume
-    /// dele, e a conta conta isso em <c>volume_percent</c>. Com o Spotify deste PC em 0 na conta, o Dash mostra mudo
-    /// também, junto com o mudo do mixer.
+    /// Volume do Spotify deste PC como o app mostra. O app tem um volume próprio (a barra dele), separado do volume do
+    /// Spotify no mixer do Windows; a conta conta o do app em <c>volume_percent</c>. Com a conta vendo este PC, a barra
+    /// do Dash é a do app (em 0 = mudo, como o alto-falante do app), e o mudo do mixer também aparece como mudo. Sem a
+    /// conta, vale o mixer.
     /// </summary>
     public static VolumeState LocalVolume(VolumeState mixer, PlayerState? player) =>
-        AppMuted(player) ? mixer with { Muted = true } : mixer;
+        IsThisPc(player) && player!.VolumePercent is int app
+            ? new VolumeState(app / 100f, app == 0 || mixer.Muted)
+            : mixer;
 
     /// <summary>O Spotify deste PC está com o volume do app em 0 (mudo pelo próprio app).</summary>
     public static bool AppMuted(PlayerState? player) => IsThisPc(player) && player!.VolumePercent == 0;
