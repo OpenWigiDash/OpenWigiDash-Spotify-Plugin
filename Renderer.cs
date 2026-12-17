@@ -762,15 +762,21 @@ public static partial class Renderer
     }
 
     /// <summary>
-    /// Fundo dos tiles de botão: o símbolo do Spotify grande no canto de baixo, saindo do tile, um tom acima do fundo
-    /// (o mesmo padrão do OBS e do Discord). Marca o tile como do Spotify sem brigar com o ícone e o texto.
+    /// Fundo dos tiles de botão: o símbolo do Spotify grande no canto de baixo, saindo do tile, em verde liso (o mesmo
+    /// lugar do símbolo do OBS e do Discord). O tile continua no cinza do card; só o símbolo é verde.
     /// </summary>
     internal static void DrawBackdrop(Graphics g, PixelSize size, Color background)
     {
         var side = size.Height * 1.25f;
         var box = new RectangleF(size.Width - side * 0.64f, size.Height - side * 0.7f, side, side);
-        DrawSpotifyLogo(g, box, Mix(background, Color.White, 0.075f), background);
+        DrawSpotifyLogo(g, box, Mix(background, Accent, BackdropStrength), background);
     }
+
+    /// <summary>
+    /// Quanto do verde do Spotify vai no símbolo de fundo. Verde cheio passava por baixo do ícone e do texto brancos e
+    /// atrapalhava a leitura; assim fica verde liso, mais escuro.
+    /// </summary>
+    internal const float BackdropStrength = 0.4f;
 
     /// <summary>Símbolo do Spotify: círculo cheio com as três ondas cortadas na cor <paramref name="cut"/>.</summary>
     internal static void DrawSpotifyLogo(Graphics g, RectangleF box, Color color, Color cut)

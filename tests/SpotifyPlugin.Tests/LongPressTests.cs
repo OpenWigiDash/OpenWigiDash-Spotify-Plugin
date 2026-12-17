@@ -457,6 +457,7 @@ public class QueueAndDevicesScreenTests
 public class ButtonThemeAndMuteTests
 {
     private static int Gray(WidgetFrame f, int x, int y) => f.Pixels.Span[y * f.Stride + x * 4 + 1];
+    private static int Red(WidgetFrame f, int x, int y) => f.Pixels.Span[y * f.Stride + x * 4 + 2];
 
     [Fact]
     public void Buttons_carry_the_Spotify_symbol_in_the_corner()
@@ -472,8 +473,9 @@ public class ButtonThemeAndMuteTests
         foreach (var f in frames)
         {
             Assert.Equal(Renderer.Card.G, Gray(f, 2, 2)); // canto de cima à esquerda: só o fundo
-            var logo = Gray(f, 194, 40); // dentro do símbolo, acima da primeira onda
-            Assert.InRange(logo, Renderer.Card.G + 10, Renderer.Card.G + 30); // um tom acima, sem brigar com o ícone
+            // Dentro do símbolo, acima da primeira onda: verde liso, escuro o bastante para não brigar com o texto.
+            Assert.InRange(Gray(f, 194, 40), 90, 120);
+            Assert.True(Gray(f, 194, 40) - Red(f, 194, 40) > 50);
         }
     }
 
