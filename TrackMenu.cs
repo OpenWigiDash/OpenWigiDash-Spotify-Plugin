@@ -152,7 +152,7 @@ public static partial class Renderer
 
         DrawArt(g, art, Rectangle.Round(l.Cover), (int)(5 * s));
         using (var title = Font(theme, 24 * s, bold: true))
-        using (var sub = Font(theme, 16 * s))
+        using (var sub = Font(theme, BodyPx * s))
         {
             var hy = l.Head.Y + (l.Head.Height - title.Height - sub.Height) / 2;
             DrawText(g, st.Track.Title, title, Text, new RectangleF(l.Head.X - 2 * s, hy, l.Head.Width, title.Height + 4));

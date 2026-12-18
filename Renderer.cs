@@ -24,7 +24,7 @@ public static partial class Renderer
     public static readonly Color Accent = Color.FromArgb(30, 215, 96);
     public static readonly Color Text = Color.White;
     // Um pouco mais claro que o cinza do Spotify (179): na tela de 16 bits do WigiDash o 179 em letra fina sumia.
-    public static readonly Color Muted = Color.FromArgb(205, 205, 205);
+    public static readonly Color Muted = Color.FromArgb(215, 215, 215);
     public static readonly Color Dim = Color.FromArgb(105, 105, 105);
     public static readonly Color Track = Color.FromArgb(77, 77, 77);
 
@@ -293,7 +293,7 @@ public static partial class Renderer
         {
             var text = string.IsNullOrWhiteSpace(lines[i].Text) ? "♪" : lines[i].Text;
             var isCurrent = i == index;
-            var color = isCurrent ? Text : i < index ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255);
+            var color = isCurrent ? Text : i < index ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(200, 255, 255, 255);
             DrawText(g, text, isCurrent ? current : other, color, new RectangleF(area.X, y, area.Width, lineHeight), vcenter: true);
             y += lineHeight;
         }
@@ -378,7 +378,7 @@ public static partial class Renderer
         for (var i = up + 1; i < down; i++)
         {
             var isCurrent = i == index;
-            var color = isCurrent ? Text : i < index ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255);
+            var color = isCurrent ? Text : i < index ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(200, 255, 255, 255);
             using var brush = new SolidBrush(color);
             g.DrawString(TextOf(i), isCurrent ? current : other, brush, new RectangleF(area.X, y, area.Width, heights[i]), format);
             y += heights[i];
@@ -483,7 +483,8 @@ public static partial class Renderer
             using var f2 = Font(theme, h * 0.085f);
             var y = h * 0.13f + icon + h * 0.08f;
             DrawText(g, label, f1, Text, new RectangleF(6, y, w - 12, f1.Height + 2), center: true);
-            DrawText(g, detail, f2, active ? Accent : Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
+            // Centralizado, o texto cai em cima da logo verde do fundo: verde ali some, então fica branco.
+            DrawText(g, detail, f2, active ? Text : Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
         }
         DrawToast(g, theme, toast, new RectangleF(0, h * 0.6f, w, h * 0.3f), s);
         return ToFrame(bmp);
@@ -1207,7 +1208,14 @@ public static partial class Renderer
     }
 
     /// <summary>Menor letra que ainda se lê na telinha do WigiDash (abaixo disso o traço some).</summary>
-    public const float MinTextPx = 14;
+    /// <summary>
+    /// Escala única de texto. Nenhum texto fica abaixo de <see cref="MinTextPx"/> (tiles pequenos); nas telas cheias
+    /// (playlist, fila, aparelhos, salvar em, menus) o texto de apoio usa <see cref="CaptionPx"/> e o principal
+    /// <see cref="BodyPx"/>. A tela do aparelho é RGB565: texto fino ou cinza escuro some, então o cinza é claro.
+    /// </summary>
+    public const float MinTextPx = 15;
+    public const float CaptionPx = 16;
+    public const float BodyPx = 18;
 
     /// <summary>
     /// Fonte do texto. A tela do WigiDash é pequena e mostra 16 bits de cor: Segoe UI normal em 11 px virava um traço

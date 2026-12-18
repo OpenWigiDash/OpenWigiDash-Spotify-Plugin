@@ -348,7 +348,7 @@ public sealed class BrowseLayout
                 var gap = 14 * s;
                 var cols = Math.Max(2, (int)((width + gap) / (150 * s + gap)));
                 var tw = (width - gap * (cols - 1)) / cols;
-                var th = tw + 40 * s;
+                var th = tw + 50 * s;
                 var rows = Math.Max(1, (int)((bottom - top + gap) / (th + gap)));
                 for (var r = 0; r < rows; r++)
                     for (var c = 0; c < cols; c++)
@@ -554,7 +554,7 @@ public static partial class Renderer
             else
                 DrawArt(g, ImageCache.Shared.Get(cover), Rectangle.Round(l.Cover), st.Artist ? (int)(l.Cover.Width / 2) : (int)(5 * s));
             var t = l.HeaderText;
-            using var labelFont = Font(theme, 14 * s);
+            using var labelFont = Font(theme, CaptionPx * s, bold: true);
             DrawText(g, page?.Label ?? (st.Artist ? "Artista" : st.Album ? "Álbum" : "Playlist"), labelFont, Text,
                 new RectangleF(t.X, t.Y + 8 * s, t.Width, labelFont.Height + 2));
             var title = StripEmoji(page?.Title ?? st.Title);
@@ -570,8 +570,8 @@ public static partial class Renderer
                 DrawText(g, title, titleFont!, Text, new RectangleF(t.X - 3 * s, t.Y + 8 * s + labelFont.Height, t.Width + 3 * s, titleFont!.Height + 4));
             if (page is not null)
             {
-                using var ownerFont = Font(theme, 15 * s, bold: true);
-                using var detailFont = Font(theme, 15 * s);
+                using var ownerFont = Font(theme, BodyPx * s, bold: true);
+                using var detailFont = Font(theme, CaptionPx * s);
                 var y = t.Bottom - detailFont.Height - 4 * s;
                 var x = t.X;
                 if (!string.IsNullOrEmpty(page.Owner))
@@ -582,7 +582,7 @@ public static partial class Renderer
                 }
                 var summary = BrowseLogic.Summary(page);
                 if (summary.Length > 0)
-                    DrawText(g, (x > t.X ? "· " : "") + summary, detailFont, Color.FromArgb(220, 220, 220),
+                    DrawText(g, (x > t.X ? "· " : "") + summary, detailFont, Text,
                         RectangleF.FromLTRB(x, y, t.Right, y + detailFont.Height + 2));
             }
         }
@@ -598,7 +598,7 @@ public static partial class Renderer
             using var countFont = Font(theme, 22 * s, bold: true);
             var n = st.Selected!.Count;
             DrawText(g, n == 0 ? "Toque nas músicas" : n == 1 ? "1 selecionada" : $"{n} selecionadas", countFont, Text, l.SelectCount, vcenter: true);
-            using var selFont = Font(theme, 15 * s, bold: true);
+            using var selFont = Font(theme, CaptionPx * s, bold: true);
             foreach (var (rect, hit, label) in l.SelectBar)
             {
                 var enabled = hit == BrowseHit.SelAll || n > 0;
@@ -627,7 +627,7 @@ public static partial class Renderer
                     g.FillEllipse(dot, l.Shuffle.X + l.Shuffle.Width / 2 - 2.5f * s, l.Shuffle.Bottom + 1 * s, 5 * s, 5 * s);
             }
 
-            using var chipFont = Font(theme, 14 * s, bold: true);
+            using var chipFont = Font(theme, CaptionPx * s, bold: true);
             if (!l.Locate.IsEmpty)
             {
                 DrawChip(g, l.Locate, f.Pressed == BrowseHit.Locate, false, s);
@@ -658,9 +658,9 @@ public static partial class Renderer
             }
         }
 
-        using var rowFont = Font(theme, 16 * s);
-        using var subFont = Font(theme, 13.5f * s);
-        using var smallFont = Font(theme, 13 * s);
+        using var rowFont = Font(theme, BodyPx * s, bold: true);
+        using var subFont = Font(theme, CaptionPx * s);
+        using var smallFont = Font(theme, CaptionPx * s);
         if (st.Error is { } error)
         {
             DrawText(g, error, rowFont, Muted, l.Body, center: true, vcenter: true, wrap: true);
@@ -683,7 +683,7 @@ public static partial class Renderer
             var cols = TrackColumns(l, st, w);
             if (!l.Columns.IsEmpty)
             {
-                using var headFont = Font(theme, 13 * s);
+                using var headFont = Font(theme, CaptionPx * s);
                 var c = l.Columns;
                 DrawText(g, "#", headFont, Muted, new RectangleF(c.X, c.Y, cols.Num - 10 * s, c.Height), right: true, vcenter: true);
                 DrawText(g, "Título", headFont, Muted, new RectangleF(cols.Text, c.Y, cols.TitleW, c.Height), vcenter: true);
@@ -707,13 +707,13 @@ public static partial class Renderer
                     DrawRow(g, l.Cells[i], item, start + i, active, pressed, f, st, cols, rowFont, subFont, s);
             }
 
-            using var rangeFont = Font(theme, 13.5f * s);
+            using var rangeFont = Font(theme, CaptionPx * s);
             var last = Math.Min(items.Count, start + l.Cells.Count);
             var noun = st.Artist ? "" : st.IsDevices ? (items.Count == 1 ? " aparelho" : " aparelhos") : " músicas";
             DrawText(g, $"{start + 1}–{last} de {items.Count}{noun}", rangeFont, Muted, l.Range, vcenter: true);
             if (l.Pages > 1)
             {
-                using var numFont = Font(theme, 15 * s, bold: true);
+                using var numFont = Font(theme, BodyPx * s, bold: true);
                 DrawPageArrow(g, l.Prev, Glyph.ChevronLeft, pageIndex > 0, f.Pressed == BrowseHit.Prev);
                 DrawPageArrow(g, l.Next, Glyph.ChevronRight, pageIndex < l.Pages - 1, f.Pressed == BrowseHit.Next);
                 foreach (var (rect, p) in l.PageButtons)
@@ -856,7 +856,7 @@ public static partial class Renderer
             FillRound(g, card, r, 8 * s);
 
         var side = r.Width - 20 * s;
-        var box = new RectangleF(r.X + 10 * s, r.Y + 10 * s, side, Math.Min(side, r.Height - 52 * s));
+        var box = new RectangleF(r.X + 10 * s, r.Y + 10 * s, side, Math.Min(side, r.Height - 60 * s));
         box.Width = box.Height;
         box.X = r.X + (r.Width - box.Width) / 2;
         DrawArt(g, ImageCache.Shared.Get(item.ImageUrl), Rectangle.Round(box), (int)(6 * s));
@@ -865,8 +865,8 @@ public static partial class Renderer
             var b = 30 * s;
             DrawPlayBadge(g, new RectangleF(box.Right - b - 6 * s, box.Bottom - b - 6 * s, b, b), f.ContextPlaying && !f.Paused, false);
         }
-        using var titleFont = Font(theme, 14.5f * s, bold: true);
-        using var subFont = Font(theme, 12.5f * s);
+        using var titleFont = Font(theme, CaptionPx * s, bold: true);
+        using var subFont = Font(theme, CaptionPx * s);
         var tx = new RectangleF(r.X + 10 * s, box.Bottom + 6 * s, r.Width - 20 * s, titleFont.Height + 2);
         DrawText(g, item.Title, titleFont, active ? Accent : Text, tx);
         var sub = item.Meta is { Artists.Count: > 0 } m && !st.Artist ? string.Join(", ", m.Artists) : item.Subtitle;
@@ -889,8 +889,8 @@ public static partial class Renderer
             FillRound(g, shadow, new RectangleF(l.Menu.X + 2 * s, l.Menu.Y + 6 * s, l.Menu.Width, l.Menu.Height), 8 * s);
         using (var panel = new SolidBrush(Color.FromArgb(40, 40, 40)))
             FillRound(g, panel, l.Menu, 8 * s);
-        using var font = Font(theme, 15.5f * s);
-        using var detail = Font(theme, 13.5f * s);
+        using var font = Font(theme, BodyPx * s);
+        using var detail = Font(theme, CaptionPx * s);
         for (var i = 0; i < options.Count && i < l.MenuRows.Count; i++)
         {
             var o = options[i];

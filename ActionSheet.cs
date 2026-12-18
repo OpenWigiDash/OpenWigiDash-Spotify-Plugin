@@ -77,7 +77,7 @@ public static partial class Renderer
 
         DrawArt(g, art, Rectangle.Round(l.Cover), (int)(5 * s));
         using (var title = Font(theme, 26 * s, bold: true))
-        using (var sub = Font(theme, 16 * s))
+        using (var sub = Font(theme, BodyPx * s))
         {
             var hy = l.Head.Y + (l.Head.Height - title.Height - sub.Height) / 2;
             DrawText(g, st.Title, title, Text, new RectangleF(l.Head.X - 2 * s, hy, l.Head.Width, title.Height + 4));
@@ -88,7 +88,7 @@ public static partial class Renderer
         DrawGlyph(g, Glyph.Close, Inset(l.Close, 0.32f), Text);
 
         using var label = Font(theme, 19 * s, bold: true);
-        using var detail = Font(theme, 14 * s);
+        using var detail = Font(theme, CaptionPx * s);
         for (var i = 0; i < st.Actions.Count; i++)
         {
             var a = st.Actions[i];

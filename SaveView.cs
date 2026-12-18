@@ -163,9 +163,9 @@ public static partial class Renderer
 
         // Cabeçalho: a música e "Salvar em".
         DrawArt(g, ImageCache.Shared.Get(st.ImageUrl), Rectangle.Round(l.Cover), (int)(5 * s));
-        using (var label = Font(theme, 14 * s))
+        using (var label = Font(theme, CaptionPx * s, bold: true))
         using (var title = Font(theme, 26 * s, bold: true))
-        using (var artist = Font(theme, 15 * s))
+        using (var artist = Font(theme, BodyPx * s))
         {
             var hy = l.Head.Y + (l.Head.Height - label.Height - title.Height - artist.Height) / 2;
             DrawText(g, "Salvar em", label, Muted, new RectangleF(l.Head.X, hy, l.Head.Width, label.Height + 2));
@@ -176,8 +176,8 @@ public static partial class Renderer
             g.FillEllipse(circle, l.Close);
         DrawGlyph(g, Glyph.Close, Inset(l.Close, 0.32f), Text);
 
-        using var nameFont = Font(theme, 17 * s, bold: true);
-        using var subFont = Font(theme, 14 * s);
+        using var nameFont = Font(theme, BodyPx * s, bold: true);
+        using var subFont = Font(theme, CaptionPx * s);
         if (st.Error is { } error)
             DrawText(g, error, nameFont, Muted, l.Body, center: true, vcenter: true, wrap: true);
         else if (st.Targets is null)
@@ -239,7 +239,7 @@ public static partial class Renderer
         var (sub, color) = (known, on, changed) switch
         {
             (null, true, _) => ("Vai salvar aqui", Accent),
-            (null, _, _) => ("Conferindo...", Dim),
+            (null, _, _) => ("Conferindo...", Muted),
             (_, true, true) => ("Vai salvar aqui", Accent),
             (_, false, true) => ("Vai tirar daqui", Removing),
             (true, _, _) => ("Já está aqui", Accent),
