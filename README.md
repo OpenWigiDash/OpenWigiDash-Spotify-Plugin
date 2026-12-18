@@ -41,6 +41,12 @@ pro fim (só com a ordem da playlist, sem ordenar nem filtrar). E **Selecionar v
 desmarca, e a barra no alto age em todas de uma vez: marcar todas, salvar em (as que já estão não repetem), curtir,
 pôr na fila e tirar daqui (pede confirmação). Voltar sai da seleção.
 
+A **fila** e os **aparelhos** abrem na mesma tela da playlist. Na fila, o cabeçalho mostra a música tocando e quantas
+faltam; a lista tem as que já tocaram (apagadas), a atual em verde e as próximas numeradas, em lista, compacta ou capas.
+Tocar numa música pula para ela; segurar abre o menu dela e "Selecionar várias" funciona igual. O Spotify não deixa
+mudar a ordem nem tirar músicas da fila pelo app de terceiros, por isso não tem mover aqui. Nos aparelhos, tocar num
+deles passa a música para lá.
+
 ## Conta do Spotify
 
 Sem conta, o plugin já mostra e controla o Spotify deste PC pela mídia do Windows (tocar, pausar, pular, barra de

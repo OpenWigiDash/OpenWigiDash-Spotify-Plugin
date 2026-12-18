@@ -399,4 +399,33 @@ public class CompactPlayerTests
     [Fact]
     public void Tres_por_quatro_esta_nos_tamanhos_do_tocando_agora() =>
         Assert.Contains(new WidgetSize(3, 4), new NowPlayingWidget().Manifest.SupportedSizes);
+
+    [Fact]
+    public async Task Todos_os_widgets_desenham_em_todos_os_tamanhos()
+    {
+        var widgets = typeof(SpotifyWidgetBase).Assembly.GetTypes()
+            .Where(t => !t.IsAbstract && typeof(SpotifyWidgetBase).IsAssignableFrom(t))
+            .Select(t => (SpotifyWidgetBase)Activator.CreateInstance(t)!).ToList();
+        Assert.True(widgets.Count >= 9);
+        foreach (var widget in widgets)
+            foreach (var size in widget.Manifest.SupportedSizes)
+            {
+                var px = new PixelSize(size.Columns * 101 - 4, size.Rows * 74 - 5);
+                var frame = await widget.GetPreviewAsync(size, px, default);
+                Assert.NotNull(frame);
+                Assert.Equal(px.Width * px.Height * 4, frame!.Pixels.Length);
+            }
+    }
+
+    [Fact]
+    public void Letra_tem_tamanhos_em_pe_e_fonte_ajustavel()
+    {
+        var sizes = new LyricsWidget().Manifest.SupportedSizes;
+        Assert.Contains(new WidgetSize(2, 4), sizes);
+        Assert.Contains(new WidgetSize(3, 6), sizes);
+        Assert.Contains(new WidgetSize(4, 8), sizes);
+        Assert.Equal(1f, new LyricsOptions().FontScale);
+        Assert.Equal(2f, new LyricsOptions { FontPercent = 500 }.FontScale);
+        Assert.Equal(0.6f, new LyricsOptions { FontPercent = 10 }.FontScale);
+    }
 }

@@ -71,7 +71,15 @@ public sealed class LyricsPageLayout
     public float FontPx => 23 * S;
 
     private static readonly Lock MeasureGate = new();
-    private static readonly Graphics Measure = Graphics.FromImage(new Bitmap(1, 1));
+    private static readonly Graphics Measure = MeasureGraphics();
+
+    // Mede com o mesmo modo de texto do desenho, senão a quebra das linhas da letra não bate com o que aparece.
+    private static Graphics MeasureGraphics()
+    {
+        var g = Graphics.FromImage(new Bitmap(1, 1));
+        g.TextRenderingHint = Renderer.TextHint;
+        return g;
+    }
     private static (string Key, IReadOnlyList<string> Lines) _wrapped = ("", []);
 
     /// <summary>Linhas da letra como aparecem: linha longa quebra em duas (em vez de cortar com "…").</summary>
@@ -144,7 +152,7 @@ public static partial class Renderer
 
         DrawArt(g, art, Rectangle.Round(l.Cover), (int)(5 * s));
         using (var title = Font(theme, 24 * s, bold: true))
-        using (var sub = Font(theme, 16 * s))
+        using (var sub = Font(theme, BodyPx * s))
         {
             var hy = l.Head.Y + (l.Head.Height - title.Height - sub.Height) / 2;
             DrawText(g, st.Track.Title, title, Text, new RectangleF(l.Head.X - 2 * s, hy, l.Head.Width, title.Height + 4));
@@ -201,7 +209,7 @@ public abstract partial class SpotifyInstanceBase
     private int _sheetGeneration;
 
     /// <summary>Alguma camada (menu, "Salvar em", letra) está por cima da tela do widget.</summary>
-    protected bool LayerOpen => _sheet is not null || _save is not null || _lyricsPage is not null;
+    protected bool LayerOpen => _sheet is not null || _save is not null || _lyricsPage is not null || _browse is not null;
 
     /// <summary>Abre o menu de um item por cima da tela (que já está em tela cheia); fechar volta para ela.</summary>
     protected void ShowItemSheet(ActionSheetState state, Func<string, Task<string?>> run)
@@ -225,6 +233,9 @@ public abstract partial class SpotifyInstanceBase
         _saveClosed = null;
         _saveManyDone = null;
         _lyricsPage = null;
+        _browse = null;
+        _browseBack.Clear();
+        _browseExitOnClose = false;
     }
 
     private static string? WebLink(string uri)

@@ -8,7 +8,6 @@ public enum Hit
 {
     None, Prev, Play, Next, Seek, VolumeIcon, VolumeBar,
     Like, Add, Lyrics, Queue, Devices, Expand, Shuffle, Repeat,
-    ListRow, ListPrev, ListNext, ListClose,
 }
 
 /// <summary>
@@ -53,7 +52,8 @@ public sealed record PlayerLayout(
     {
         float w = size.Width, h = size.Height;
         var wide = w >= h * 1.8f && h < 220;
-        if (!wide && h >= 220 && w >= 240 && w < 300)
+        // 3x4 e os em pé (3x6, 4x6, 4x8): tudo empilhado, com a capa grande em cima quando sobra altura.
+        if (!wide && h >= 220 && w >= 240 && (w < 300 || h > w * 1.05f))
             return CompactFor(w, h);
         var full = wide || (h >= 220 && w >= 300);
         if (!full)
@@ -184,6 +184,16 @@ public sealed record PlayerLayout(
         var repeat = new RectangleF(next.Right + gap, cy - small / 2, small, small);
 
         var seekY = Math.Max(art.Bottom + 16 * s, playRect.Top - 16 * s - 24 * s);
+        // Em pé (3x6, 4x6, 4x8): sobra altura. A capa cresce centralizada e a música vai para baixo dela.
+        var textH = 46 * s;
+        var tallTop = header.Bottom + 12 * s;
+        var tallSide = Math.Min(w - pad * 2, playRect.Top - 40 * s - 14 * s - textH - tallTop);
+        if (h > w * 1.05f && tallSide > side * 1.4f)
+        {
+            art = new RectangleF((w - tallSide) / 2, tallTop, tallSide, tallSide);
+            text = new RectangleF(pad, art.Bottom + 8 * s, w - pad * 2, textH);
+            seekY = Math.Max(text.Bottom + 6 * s, playRect.Top - 16 * s - 24 * s);
+        }
         var seek = new RectangleF(pad, seekY, w - pad * 2, 5 * s);
         var lyricsArea = RectangleF.FromLTRB(pad, header.Bottom + 8 * s, right, seek.Top - 12 * s);
 
@@ -229,56 +239,6 @@ public sealed record PlayerLayout(
     }
 }
 
-/// <summary>Lista por cima do player (playlists, dispositivos, fila): título, X, linhas e as setas de página.</summary>
-public sealed record ListLayout(float Scale, RectangleF Title, RectangleF Close, IReadOnlyList<RectangleF> Rows,
-    RectangleF Prev, RectangleF Next, RectangleF PageText)
-{
-    public int PerPage => Rows.Count;
-
-    public static ListLayout For(PixelSize size)
-    {
-        float w = size.Width, h = size.Height;
-        var s = Math.Clamp(Math.Min(h / 592f, w / 1016f) * 1.6f, 0.55f, 1.6f);
-        var pad = 18 * s;
-        var title = new RectangleF(pad, pad, w - pad * 2 - 48 * s, 40 * s);
-        var close = new RectangleF(w - pad - 40 * s, pad, 40 * s, 40 * s);
-        var footer = 48 * s;
-        var top = title.Bottom + 10 * s;
-        var bottom = h - pad - footer - 8 * s;
-        var columns = w >= 560 ? 2 : 1;
-        var rowHeight = 46 * s;
-        var gap = 7 * s;
-        var perColumn = Math.Max(1, (int)((bottom - top + gap) / (rowHeight + gap)));
-        var colWidth = (w - pad * 2 - gap * (columns - 1)) / columns;
-        var rows = new List<RectangleF>();
-        for (var c = 0; c < columns; c++)
-            for (var r = 0; r < perColumn; r++)
-                rows.Add(new RectangleF(pad + c * (colWidth + gap), top + r * (rowHeight + gap), colWidth, rowHeight));
-        var fy = h - pad - footer;
-        var prev = new RectangleF(pad, fy, 150 * s, footer);
-        var next = new RectangleF(w - pad - 150 * s, fy, 150 * s, footer);
-        var page = RectangleF.FromLTRB(prev.Right, fy, next.Left, fy + footer);
-        return new ListLayout(s, title, close, rows, prev, next, page);
-    }
-
-    public (Hit Hit, int Row) HitTest(int x, int y)
-    {
-        var slack = 8 * Scale;
-        if (PlayerLayout.Grow(Close, slack * 2).Contains(x, y)) return (Hit.ListClose, -1);
-        if (PlayerLayout.Grow(Prev, slack).Contains(x, y)) return (Hit.ListPrev, -1);
-        if (PlayerLayout.Grow(Next, slack).Contains(x, y)) return (Hit.ListNext, -1);
-        for (var i = 0; i < Rows.Count; i++)
-            if (Rows[i].Contains(x, y))
-                return (Hit.ListRow, i);
-        return (Hit.None, -1);
-    }
-}
-
-public enum OverlayKind { AddToPlaylist, Devices, Queue, Browse }
-
-/// <summary>Lista aberta por cima do player. <c>Items</c> nulo = carregando.</summary>
-public sealed record OverlayState(OverlayKind Kind, string Title, string Subtitle, IReadOnlyList<ListItem>? Items, int Page, string? Error);
-
 /// <summary>Tudo o que o player precisa para desenhar um quadro.</summary>
 public sealed record PlayerView(
     NowPlaying Np,
@@ -290,8 +250,6 @@ public sealed record PlayerView(
     bool? Liked,
     bool Connected,
     bool Fullscreen,
-    OverlayState? Overlay,
-    int PressedRow,
     string? Toast,
     bool? Shuffle = null,
     string? Repeat = null,

@@ -23,7 +23,8 @@ public static partial class Renderer
     public static readonly Color Card = Color.FromArgb(32, 32, 32);
     public static readonly Color Accent = Color.FromArgb(30, 215, 96);
     public static readonly Color Text = Color.White;
-    public static readonly Color Muted = Color.FromArgb(179, 179, 179);
+    // Um pouco mais claro que o cinza do Spotify (179): na tela de 16 bits do WigiDash o 179 em letra fina sumia.
+    public static readonly Color Muted = Color.FromArgb(215, 215, 215);
     public static readonly Color Dim = Color.FromArgb(105, 105, 105);
     public static readonly Color Track = Color.FromArgb(77, 77, 77);
 
@@ -75,13 +76,6 @@ public static partial class Renderer
         var h = size.Height;
         g.Clear(Background);
         var np = view.Np;
-
-        if (view.Overlay is { } overlay)
-        {
-            DrawList(g, theme, size, overlay, view.PressedRow, view.Pressed);
-            DrawToast(g, theme, view.Toast, new RectangleF(0, h * 0.75f, w, h * 0.15f), Math.Min(h / 592f, w / 1016f) * 1.6f);
-            return ToFrame(bmp);
-        }
 
         if (!np.HasSession)
         {
@@ -299,15 +293,103 @@ public static partial class Renderer
         {
             var text = string.IsNullOrWhiteSpace(lines[i].Text) ? "♪" : lines[i].Text;
             var isCurrent = i == index;
-            var color = isCurrent ? Text : i < index ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255);
+            var color = isCurrent ? Text : i < index ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(200, 255, 255, 255);
             DrawText(g, text, isCurrent ? current : other, color, new RectangleF(area.X, y, area.Width, lineHeight), vcenter: true);
             y += lineHeight;
         }
         g.Restore(state);
     }
 
+    /// <summary>
+    /// Letra que quebra a linha longa em vez de cortar com "…" (o widget de Letra, também em pé e estreito). A linha
+    /// tocando fica no meio; as outras entram em cima e embaixo enquanto couberem.
+    /// </summary>
+    private static void DrawLyricsWrapped(Graphics g, WidgetTheme theme, RectangleF area, PlayerView view, float px)
+    {
+        if (area.Height < 10 || area.Width < 20)
+            return;
+        var lyrics = view.Lyrics;
+        using var current = Font(theme, px * 17 / 15, bold: true);
+        using var other = Font(theme, px);
+        if (lyrics is null || lyrics.Loading || !lyrics.Found || lyrics.Lines.Count == 0)
+        {
+            var message = lyrics is null || lyrics.Loading ? "Buscando a letra..." :
+                lyrics.Instrumental ? "♪  Instrumental" : "Letra não encontrada";
+            DrawText(g, message, other, Muted, area, center: true, vcenter: true, wrap: true);
+            return;
+        }
+
+        var lines = lyrics.Lines;
+        var np = view.Np;
+        var pos = np.PositionNow(view.Now);
+        int index;
+        if (lyrics.Synced)
+        {
+            index = -1;
+            for (var i = 0; i < lines.Count; i++)
+                if (lines[i].At is { } at && at <= pos + TimeSpan.FromMilliseconds(250))
+                    index = i;
+        }
+        else
+        {
+            index = np.Duration > TimeSpan.Zero ? (int)(lines.Count * Math.Clamp(pos / np.Duration, 0, 0.999)) : 0;
+        }
+
+        var gap = other.Height * 0.35f;
+        using var measure = new StringFormat { Trimming = StringTrimming.Word };
+        string TextOf(int i) => StripEmoji(string.IsNullOrWhiteSpace(lines[i].Text) ? "♪" : lines[i].Text);
+        float HeightOf(int i)
+        {
+            var font = i == index ? current : other;
+            var size = g.MeasureString(TextOf(i), font, new SizeF(area.Width, 10000), measure);
+            return Math.Max(font.Height, size.Height) + gap;
+        }
+
+        // A linha tocando no meio; as outras entram em volta, uma de cada lado, até encher.
+        var focus = Math.Clamp(index, 0, lines.Count - 1);
+        var heights = new Dictionary<int, float> { [focus] = HeightOf(focus) };
+        var used = heights[focus];
+        int up = focus - 1, down = focus + 1;
+        float above = 0;
+        while (up >= 0 || down < lines.Count)
+        {
+            var grew = false;
+            if (down < lines.Count && used + (heights[down] = HeightOf(down)) <= area.Height)
+            {
+                used += heights[down++];
+                grew = true;
+            }
+            if (up >= 0 && used + (heights[up] = HeightOf(up)) <= area.Height)
+            {
+                used += heights[up];
+                above += heights[up--];
+                grew = true;
+            }
+            if (!grew)
+                break;
+        }
+
+        var state = g.Save();
+        g.SetClip(area);
+        // Centra a linha tocando quando tem letra dos dois lados; no começo e no fim, encosta.
+        var centered = area.Y + area.Height / 2 - heights[focus] / 2 - above;
+        var y = Math.Clamp(centered, area.Y, Math.Max(area.Y, area.Bottom - used));
+        using var format = new StringFormat { Trimming = StringTrimming.Word };
+        for (var i = up + 1; i < down; i++)
+        {
+            var isCurrent = i == index;
+            var color = isCurrent ? Text : i < index ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(200, 255, 255, 255);
+            using var brush = new SolidBrush(color);
+            g.DrawString(TextOf(i), isCurrent ? current : other, brush, new RectangleF(area.X, y, area.Width, heights[i]), format);
+            y += heights[i];
+        }
+        g.Restore(state);
+    }
+
     /// <summary>Widget só de letra: fundo da cor da capa, música no alto (se couber) e a letra andando no meio.</summary>
-    public static WidgetFrame RenderLyricsWidget(PixelSize size, WidgetTheme theme, NowPlaying np, DateTimeOffset now, LyricsResult? lyrics, bool fullscreen)
+    /// <param name="fontScale">Tamanho da letra escolhido nas configurações do widget (1 = normal).</param>
+    public static WidgetFrame RenderLyricsWidget(PixelSize size, WidgetTheme theme, NowPlaying np, DateTimeOffset now, LyricsResult? lyrics,
+        bool fullscreen, float fontScale = 1)
     {
         using var bmp = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Setup(bmp);
@@ -317,12 +399,15 @@ public static partial class Renderer
         using (var bg = new LinearGradientBrush(new Rectangle(0, 0, w, h), Color.FromArgb(255, tint.R * 6 / 10, tint.G * 6 / 10, tint.B * 6 / 10),
                    Color.FromArgb(18, 18, 20), 90f))
             g.FillRectangle(bg, 0, 0, w, h);
+        // Em pé e estreito (2x4, 3x6...), a escala vem da largura: a altura sobra para mais linhas.
         var s = Math.Clamp(Math.Min(w / 402f, h / 200f), 0.55f, 2.4f);
+        if (h > w)
+            s = Math.Clamp(w / 300f, 0.55f, 2.4f);
         if (!np.HasSession)
         {
             using var f = Font(theme, 15 * s);
             DrawGlyph(g, Glyph.Lyrics, new RectangleF(w / 2f - 16 * s, h / 2f - 34 * s, 32 * s, 32 * s), Muted);
-            DrawText(g, "Nada tocando no Spotify", f, Muted, new RectangleF(0, h / 2f + 4 * s, w, f.Height * 1.4f), center: true);
+            DrawText(g, "Nada tocando no Spotify", f, Muted, new RectangleF(0, h / 2f + 4 * s, w, f.Height * 2.6f), center: true, wrap: true);
             return ToFrame(bmp);
         }
         var pad = 12 * s;
@@ -330,7 +415,7 @@ public static partial class Renderer
         if (h >= 130 * Math.Max(1, s) && h > 120)
         {
             // Cabeçalho: capa pequena, música e artista
-            var art = 34 * s;
+            var art = Math.Max(34 * s, 30);
             if (np.Art is { } image)
                 DrawArt(g, image, new Rectangle((int)pad, (int)pad, (int)art, (int)art), (int)(5 * s));
             else
@@ -342,107 +427,10 @@ public static partial class Renderer
             DrawText(g, np.Artist, af, Muted, new RectangleF(tx, pad + art / 2 + 1, w - tx - pad, af.Height + 2));
             top = pad + art + 8 * s;
         }
-        var view = new PlayerView(np, now, default, Hit.None, true, lyrics, null, true, fullscreen, null, -1, null);
-        DrawLyrics(g, theme, RectangleF.FromLTRB(pad, top, w - pad, h - pad * 0.6f), view, s * 1.15f);
+        var view = new PlayerView(np, now, default, Hit.None, true, lyrics, null, true, fullscreen, null);
+        DrawLyricsWrapped(g, theme, RectangleF.FromLTRB(pad, top, w - pad, h - pad * 0.6f), view,
+            15 * s * 1.15f * Math.Clamp(fontScale, 0.5f, 3f));
         return ToFrame(bmp);
-    }
-
-    // ------------------------------------------------------------------ Listas (playlists, dispositivos, fila)
-
-    private static void DrawList(Graphics g, WidgetTheme theme, PixelSize size, OverlayState overlay, int pressedRow, Hit pressed)
-    {
-        var l = ListLayout.For(size);
-        var s = l.Scale;
-        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, size.Width, size.Height), Color.FromArgb(34, 30, 40), Color.FromArgb(14, 14, 16), 60f))
-            g.FillRectangle(bg, 0, 0, size.Width, size.Height);
-
-        using var titleFont = Font(theme, 22 * s, bold: true);
-        using var subFont = Font(theme, 13 * s);
-        DrawText(g, overlay.Title, titleFont, Text, l.Title with { Height = titleFont.Height + 2 });
-        DrawText(g, overlay.Subtitle, subFont, Muted, new RectangleF(l.Title.X, l.Title.Y + titleFont.Height, l.Title.Width, subFont.Height + 2));
-        DrawIcon(g, Glyph.Close, l.Close, pressed == Hit.ListClose, Text, s);
-
-        using var rowFont = Font(theme, 16 * s, bold: true);
-        using var countFont = Font(theme, 12.5f * s);
-        var body = RectangleF.FromLTRB(l.Rows[0].X, l.Rows[0].Y, size.Width - l.Rows[0].X, l.Prev.Top);
-        if (overlay.Error is { } error)
-        {
-            DrawText(g, error, rowFont, Muted, body, center: true, vcenter: true, wrap: true);
-            return;
-        }
-        if (overlay.Items is not { } items)
-        {
-            DrawText(g, "Carregando...", rowFont, Muted, body, center: true, vcenter: true);
-            return;
-        }
-        if (items.Count == 0)
-        {
-            var empty = overlay.Kind switch
-            {
-                OverlayKind.Devices => "Nenhum aparelho com o Spotify aberto agora.",
-                OverlayKind.Queue => "A fila está vazia.",
-                OverlayKind.Browse => "Nada para mostrar aqui.",
-                _ => "Você não tem playlists onde dá para adicionar música.",
-            };
-            DrawText(g, empty, rowFont, Muted, body, center: true, vcenter: true, wrap: true);
-            return;
-        }
-
-        var start = overlay.Page * l.PerPage;
-        using var rowBrush = new SolidBrush(Color.FromArgb(40, 255, 255, 255));
-        using var activeBrush = new SolidBrush(Color.FromArgb(46, 30, 215, 96));
-        using var pressedBrush = new SolidBrush(Color.FromArgb(90, 30, 215, 96));
-        for (var i = 0; i < l.PerPage && start + i < items.Count; i++)
-        {
-            var item = items[start + i];
-            var r = l.Rows[i];
-            FillRound(g, i == pressedRow ? pressedBrush : item.Active ? activeBrush : rowBrush, r, 10 * s);
-            var thumb = r.Height - 16 * s;
-            var box = new RectangleF(r.X + 8 * s, r.Y + 8 * s, thumb, thumb);
-            if (item.Kind == "playall")
-            {
-                DrawPlayBadge(g, box, false, false); // bolinha verde do Spotify
-            }
-            else if (ImageCache.Shared.Get(item.ImageUrl) is { } image)
-            {
-                DrawArt(g, image, Rectangle.Round(box), (int)(6 * s));
-            }
-            else
-            {
-                using (var holder = new SolidBrush(Color.FromArgb(60, 255, 255, 255)))
-                    FillRound(g, holder, box, 6 * s);
-                var glyph = overlay.Kind == OverlayKind.Devices ? DeviceGlyph(item.Kind) : item.Kind switch
-                {
-                    "playall" => Glyph.Play,
-                    "back" => Glyph.ChevronLeft,
-                    _ => Glyph.Note,
-                };
-                var gi = box;
-                gi.Inflate(-thumb * 0.24f, -thumb * 0.24f);
-                DrawGlyph(g, glyph, gi, item.Active ? Accent : Muted);
-            }
-            var tx = box.Right + 12 * s;
-            var tw = r.Right - tx - 12 * s;
-            var ty = r.Y + (r.Height - rowFont.Height - countFont.Height) / 2;
-            if (item.Kind is "album" or "playlist")
-            {
-                // Abre outra lista: seta à direita, como no Spotify.
-                var cs = r.Height * 0.32f;
-                DrawGlyph(g, Glyph.ChevronRight, new RectangleF(r.Right - cs - 12 * s, r.Y + (r.Height - cs) / 2, cs, cs), Muted);
-                tw -= cs + 10 * s;
-            }
-            DrawText(g, item.Title, rowFont, item.Active || item.Kind == "playall" ? Accent : item.Kind == "history" ? Color.FromArgb(185, 185, 185) : Text, new RectangleF(tx, ty, tw, rowFont.Height + 2));
-            DrawText(g, item.Subtitle, countFont, Muted, new RectangleF(tx, ty + rowFont.Height, tw, countFont.Height + 2));
-        }
-
-        var pages = (items.Count + l.PerPage - 1) / l.PerPage;
-        if (pages > 1)
-        {
-            using var navFont = Font(theme, 15 * s, bold: true);
-            DrawNav(g, l.Prev, "Anterior", Glyph.ChevronLeft, navFont, overlay.Page > 0, pressed == Hit.ListPrev, s, left: true);
-            DrawNav(g, l.Next, "Próxima", Glyph.ChevronRight, navFont, overlay.Page < pages - 1, pressed == Hit.ListNext, s, left: false);
-            DrawText(g, $"Página {overlay.Page + 1} de {pages}", countFont, Muted, l.PageText, center: true, vcenter: true);
-        }
     }
 
     /// <summary>
@@ -456,7 +444,9 @@ public static partial class Renderer
         using var g = Setup(bmp);
         var w = size.Width;
         var h = size.Height;
-        g.Clear(pressed ? Color.FromArgb(48, 48, 48) : Card);
+        var background = pressed ? Color.FromArgb(48, 48, 48) : Card;
+        g.Clear(background);
+        DrawBackdrop(g, size, background);
         var active = !string.IsNullOrEmpty(name);
         var glyph = active ? DeviceGlyph(kind) : Glyph.Devices;
         var color = active ? Accent : Text;
@@ -493,7 +483,8 @@ public static partial class Renderer
             using var f2 = Font(theme, h * 0.085f);
             var y = h * 0.13f + icon + h * 0.08f;
             DrawText(g, label, f1, Text, new RectangleF(6, y, w - 12, f1.Height + 2), center: true);
-            DrawText(g, detail, f2, active ? Accent : Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
+            // Centralizado, o texto cai em cima da logo verde do fundo: verde ali some, então fica branco.
+            DrawText(g, detail, f2, active ? Text : Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
         }
         DrawToast(g, theme, toast, new RectangleF(0, h * 0.6f, w, h * 0.3f), s);
         return ToFrame(bmp);
@@ -646,6 +637,7 @@ public static partial class Renderer
         var w = size.Width;
         var h = size.Height;
         g.Clear(Card);
+        DrawBackdrop(g, size, Card);
         var s = Math.Min(w, h) / 143f;
         var wide = w >= h * 1.5f;
         var mini = h < 100;
@@ -730,24 +722,6 @@ public static partial class Renderer
         return ToFrame(bmp);
     }
 
-    private static void DrawNav(Graphics g, RectangleF r, string text, Glyph glyph, Font font, bool enabled, bool pressed, float s, bool left)
-    {
-        using (var brush = new SolidBrush(pressed ? Color.FromArgb(80, 255, 255, 255) : Color.FromArgb(enabled ? 40 : 15, 255, 255, 255)))
-            FillRound(g, brush, r, r.Height / 2);
-        var color = enabled ? Text : Dim;
-        var icon = r.Height * 0.32f;
-        var iy = r.Y + (r.Height - icon) / 2;
-        if (left)
-        {
-            DrawGlyph(g, glyph, new RectangleF(r.X + 16 * s, iy, icon, icon), color);
-            DrawText(g, text, font, color, RectangleF.FromLTRB(r.X + 22 * s + icon, r.Y, r.Right - 8 * s, r.Bottom), vcenter: true);
-        }
-        else
-        {
-            DrawGlyph(g, glyph, new RectangleF(r.Right - 16 * s - icon, iy, icon, icon), color);
-            DrawText(g, text, font, color, RectangleF.FromLTRB(r.X + 8 * s, r.Y, r.Right - 22 * s - icon, r.Bottom), vcenter: true, right: true);
-        }
-    }
 
     // ------------------------------------------------------------------ Peças do player
 
@@ -843,7 +817,9 @@ public static partial class Renderer
         using var g = Setup(bmp);
         var w = size.Width;
         var h = size.Height;
-        g.Clear(active ? Color.FromArgb(22, 60, 36) : Card);
+        var background = active ? Color.FromArgb(22, 60, 36) : Card;
+        g.Clear(background);
+        DrawBackdrop(g, size, background);
 
         var mini = h < 100;
         var wide = w >= h * 1.8;
@@ -876,6 +852,50 @@ public static partial class Renderer
                 DrawText(g, detail, f2, Muted, new RectangleF(6, y + f1.Height, w - 12, f2.Height + 2), center: true);
         }
         return ToFrame(bmp);
+    }
+
+    /// <summary>
+    /// Fundo dos tiles de botão: o símbolo do Spotify grande no canto de baixo, saindo do tile, em verde liso (o mesmo
+    /// lugar do símbolo do OBS e do Discord). O tile continua no cinza do card; só o símbolo é verde.
+    /// </summary>
+    internal static void DrawBackdrop(Graphics g, PixelSize size, Color background)
+    {
+        // Pelo menor lado: num tile em pé a logo não sobe por trás do texto.
+        var side = Math.Min(size.Height, size.Width * 0.8f) * 1.25f;
+        var box = new RectangleF(size.Width - side * 0.64f, size.Height - side * 0.7f, side, side);
+        DrawSpotifyLogo(g, box, Mix(background, Accent, BackdropStrength), background);
+    }
+
+    /// <summary>
+    /// Quanto do verde do Spotify vai no símbolo de fundo. Verde cheio passava por baixo do ícone e do texto brancos e
+    /// atrapalhava a leitura; assim fica verde liso, mais escuro.
+    /// </summary>
+    internal const float BackdropStrength = 0.4f;
+
+    /// <summary>Símbolo do Spotify: círculo cheio com as três ondas cortadas na cor <paramref name="cut"/>.</summary>
+    internal static void DrawSpotifyLogo(Graphics g, RectangleF box, Color color, Color cut)
+    {
+        var d = Math.Min(box.Width, box.Height);
+        using (var fill = new SolidBrush(color))
+            g.FillEllipse(fill, box.X, box.Y, d, d);
+        // Cada onda: topo do arco (y), largura, espessura e quanto ela curva, tudo em fração do diâmetro.
+        ReadOnlySpan<(float Top, float Width, float Thick, float Bulge)> waves =
+        [
+            (0.30f, 0.62f, 0.095f, 0.085f),
+            (0.48f, 0.54f, 0.080f, 0.070f),
+            (0.645f, 0.44f, 0.066f, 0.055f),
+        ];
+        foreach (var (top, width, thick, bulge) in waves)
+        {
+            var c = width * d;
+            var h = bulge * d;
+            var r = (c * c / 4 + h * h) / (2 * h);
+            var cx = box.X + d * 0.5f;
+            var cy = box.Y + top * d + r;
+            var half = (float)(Math.Asin(c / 2 / r) * 180 / Math.PI);
+            using var pen = new Pen(cut, thick * d) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(pen, cx - r, cy - r, 2 * r, 2 * r, 270 - half, 2 * half);
+        }
     }
 
     // ------------------------------------------------------------------ Ícones
@@ -1170,26 +1190,51 @@ public static partial class Renderer
         g.Restore(state);
     }
 
+    /// <summary>
+    /// Texto com antialias sem encaixe na grade de pixels: o GridFit puxava cada letra para o pixel inteiro, com
+    /// espaços desiguais ("M C", "Exu  do") e hastes quadradas que no painel pareciam pixeladas. ClearType ficou de
+    /// fora porque pinta franjas coloridas, e a tela do WigiDash não tem a ordem de subpixel do monitor.
+    /// </summary>
+    internal const TextRenderingHint TextHint = TextRenderingHint.AntiAlias;
+
     private static Graphics Setup(Bitmap bmp)
     {
         var g = Graphics.FromImage(bmp);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.TextRenderingHint = TextHint;
         return g;
     }
 
+    /// <summary>Menor letra que ainda se lê na telinha do WigiDash (abaixo disso o traço some).</summary>
+    /// <summary>
+    /// Escala única de texto. Nenhum texto fica abaixo de <see cref="MinTextPx"/> (tiles pequenos); nas telas cheias
+    /// (playlist, fila, aparelhos, salvar em, menus) o texto de apoio usa <see cref="CaptionPx"/> e o principal
+    /// <see cref="BodyPx"/>. A tela do aparelho é RGB565: texto fino ou cinza escuro some, então o cinza é claro.
+    /// </summary>
+    public const float MinTextPx = 15;
+    public const float CaptionPx = 16;
+    public const float BodyPx = 18;
+
+    /// <summary>
+    /// Fonte do texto. A tela do WigiDash é pequena e mostra 16 bits de cor: Segoe UI normal em 11 px virava um traço
+    /// de meio pixel, cinza e quase sumia. Por isso o texto comum usa a fonte secundária do tema (Segoe UI Semibold,
+    /// a mesma do Discord nos rótulos), nunca fica menor que <see cref="MinTextPx"/>, e o negrito continua Bold.
+    /// </summary>
     private static Font Font(WidgetTheme theme, float px, bool bold = false)
     {
-        var family = string.IsNullOrWhiteSpace(theme.PrimaryFontFamily) ? "Segoe UI" : theme.PrimaryFontFamily;
+        var size = Math.Max(MinTextPx, px);
+        var family = bold ? theme.PrimaryFontFamily : theme.SecondaryFontFamily;
+        if (string.IsNullOrWhiteSpace(family))
+            family = bold ? "Segoe UI" : "Segoe UI Semibold";
         try
         {
-            return new Font(family, Math.Max(7, px), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font(family, size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
         catch (ArgumentException)
         {
-            return new Font("Segoe UI", Math.Max(7, px), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
     }
 

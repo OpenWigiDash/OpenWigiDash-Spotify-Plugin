@@ -1,0 +1,27 @@
+@inherits WidgetSettingsComponent<LyricsInstance>
+
+@* Tamanho da letra: muda na hora no WigiDash. *@
+<MudStack Spacing="2" Style="max-width: 460px">
+    <MudText Typo="Typo.body2">Tamanho da letra: <b>@Label(Instance.Options.FontPercent)</b> (@Instance.Options.FontPercent%)</MudText>
+    <MudSlider T="int" Value="Instance.Options.FontPercent" ValueChanged="SetFont" Min="60" Max="200" Step="10"
+               Immediate="false" Color="Color.Primary" />
+    <MudStack Row="true" Spacing="1">
+        @foreach (var (percent, name) in Presets)
+        {
+            <MudButton Size="Size.Small" Variant="@(Instance.Options.FontPercent == percent ? Variant.Filled : Variant.Outlined)"
+                       Color="Color.Primary" OnClick="@(() => SetFont(percent))">@name</MudButton>
+        }
+    </MudStack>
+    <MudText Typo="Typo.caption" Color="Color.Secondary">
+        Linha longa quebra em duas em vez de cortar. Em tamanhos em pé (2x4, 3x6...) cabem mais linhas.
+    </MudText>
+</MudStack>
+
+@code {
+    private static readonly (int Percent, string Name)[] Presets =
+        [(80, "Pequena"), (100, "Normal"), (130, "Grande"), (160, "Maior"), (200, "Enorme")];
+
+    private static string Label(int percent) => LyricsOptions.Label(percent);
+
+    private Task SetFont(int percent) => Instance.SaveAsync(Instance.Options with { FontPercent = Math.Clamp(percent, 60, 200) });
+}
