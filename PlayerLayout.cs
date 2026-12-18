@@ -52,7 +52,8 @@ public sealed record PlayerLayout(
     {
         float w = size.Width, h = size.Height;
         var wide = w >= h * 1.8f && h < 220;
-        if (!wide && h >= 220 && w >= 240 && w < 300)
+        // 3x4 e os em pé (3x6, 4x6, 4x8): tudo empilhado, com a capa grande em cima quando sobra altura.
+        if (!wide && h >= 220 && w >= 240 && (w < 300 || h > w * 1.05f))
             return CompactFor(w, h);
         var full = wide || (h >= 220 && w >= 300);
         if (!full)
@@ -183,6 +184,16 @@ public sealed record PlayerLayout(
         var repeat = new RectangleF(next.Right + gap, cy - small / 2, small, small);
 
         var seekY = Math.Max(art.Bottom + 16 * s, playRect.Top - 16 * s - 24 * s);
+        // Em pé (3x6, 4x6, 4x8): sobra altura. A capa cresce centralizada e a música vai para baixo dela.
+        var textH = 46 * s;
+        var tallTop = header.Bottom + 12 * s;
+        var tallSide = Math.Min(w - pad * 2, playRect.Top - 40 * s - 14 * s - textH - tallTop);
+        if (h > w * 1.05f && tallSide > side * 1.4f)
+        {
+            art = new RectangleF((w - tallSide) / 2, tallTop, tallSide, tallSide);
+            text = new RectangleF(pad, art.Bottom + 8 * s, w - pad * 2, textH);
+            seekY = Math.Max(text.Bottom + 6 * s, playRect.Top - 16 * s - 24 * s);
+        }
         var seek = new RectangleF(pad, seekY, w - pad * 2, 5 * s);
         var lyricsArea = RectangleF.FromLTRB(pad, header.Bottom + 8 * s, right, seek.Top - 12 * s);
 

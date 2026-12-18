@@ -300,8 +300,96 @@ public static partial class Renderer
         g.Restore(state);
     }
 
+    /// <summary>
+    /// Letra que quebra a linha longa em vez de cortar com "…" (o widget de Letra, também em pé e estreito). A linha
+    /// tocando fica no meio; as outras entram em cima e embaixo enquanto couberem.
+    /// </summary>
+    private static void DrawLyricsWrapped(Graphics g, WidgetTheme theme, RectangleF area, PlayerView view, float px)
+    {
+        if (area.Height < 10 || area.Width < 20)
+            return;
+        var lyrics = view.Lyrics;
+        using var current = Font(theme, px * 17 / 15, bold: true);
+        using var other = Font(theme, px);
+        if (lyrics is null || lyrics.Loading || !lyrics.Found || lyrics.Lines.Count == 0)
+        {
+            var message = lyrics is null || lyrics.Loading ? "Buscando a letra..." :
+                lyrics.Instrumental ? "♪  Instrumental" : "Letra não encontrada";
+            DrawText(g, message, other, Muted, area, center: true, vcenter: true, wrap: true);
+            return;
+        }
+
+        var lines = lyrics.Lines;
+        var np = view.Np;
+        var pos = np.PositionNow(view.Now);
+        int index;
+        if (lyrics.Synced)
+        {
+            index = -1;
+            for (var i = 0; i < lines.Count; i++)
+                if (lines[i].At is { } at && at <= pos + TimeSpan.FromMilliseconds(250))
+                    index = i;
+        }
+        else
+        {
+            index = np.Duration > TimeSpan.Zero ? (int)(lines.Count * Math.Clamp(pos / np.Duration, 0, 0.999)) : 0;
+        }
+
+        var gap = other.Height * 0.35f;
+        using var measure = new StringFormat { Trimming = StringTrimming.Word };
+        string TextOf(int i) => StripEmoji(string.IsNullOrWhiteSpace(lines[i].Text) ? "♪" : lines[i].Text);
+        float HeightOf(int i)
+        {
+            var font = i == index ? current : other;
+            var size = g.MeasureString(TextOf(i), font, new SizeF(area.Width, 10000), measure);
+            return Math.Max(font.Height, size.Height) + gap;
+        }
+
+        // A linha tocando no meio; as outras entram em volta, uma de cada lado, até encher.
+        var focus = Math.Clamp(index, 0, lines.Count - 1);
+        var heights = new Dictionary<int, float> { [focus] = HeightOf(focus) };
+        var used = heights[focus];
+        int up = focus - 1, down = focus + 1;
+        float above = 0;
+        while (up >= 0 || down < lines.Count)
+        {
+            var grew = false;
+            if (down < lines.Count && used + (heights[down] = HeightOf(down)) <= area.Height)
+            {
+                used += heights[down++];
+                grew = true;
+            }
+            if (up >= 0 && used + (heights[up] = HeightOf(up)) <= area.Height)
+            {
+                used += heights[up];
+                above += heights[up--];
+                grew = true;
+            }
+            if (!grew)
+                break;
+        }
+
+        var state = g.Save();
+        g.SetClip(area);
+        // Centra a linha tocando quando tem letra dos dois lados; no começo e no fim, encosta.
+        var centered = area.Y + area.Height / 2 - heights[focus] / 2 - above;
+        var y = Math.Clamp(centered, area.Y, Math.Max(area.Y, area.Bottom - used));
+        using var format = new StringFormat { Trimming = StringTrimming.Word };
+        for (var i = up + 1; i < down; i++)
+        {
+            var isCurrent = i == index;
+            var color = isCurrent ? Text : i < index ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255);
+            using var brush = new SolidBrush(color);
+            g.DrawString(TextOf(i), isCurrent ? current : other, brush, new RectangleF(area.X, y, area.Width, heights[i]), format);
+            y += heights[i];
+        }
+        g.Restore(state);
+    }
+
     /// <summary>Widget só de letra: fundo da cor da capa, música no alto (se couber) e a letra andando no meio.</summary>
-    public static WidgetFrame RenderLyricsWidget(PixelSize size, WidgetTheme theme, NowPlaying np, DateTimeOffset now, LyricsResult? lyrics, bool fullscreen)
+    /// <param name="fontScale">Tamanho da letra escolhido nas configurações do widget (1 = normal).</param>
+    public static WidgetFrame RenderLyricsWidget(PixelSize size, WidgetTheme theme, NowPlaying np, DateTimeOffset now, LyricsResult? lyrics,
+        bool fullscreen, float fontScale = 1)
     {
         using var bmp = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Setup(bmp);
@@ -311,12 +399,15 @@ public static partial class Renderer
         using (var bg = new LinearGradientBrush(new Rectangle(0, 0, w, h), Color.FromArgb(255, tint.R * 6 / 10, tint.G * 6 / 10, tint.B * 6 / 10),
                    Color.FromArgb(18, 18, 20), 90f))
             g.FillRectangle(bg, 0, 0, w, h);
+        // Em pé e estreito (2x4, 3x6...), a escala vem da largura: a altura sobra para mais linhas.
         var s = Math.Clamp(Math.Min(w / 402f, h / 200f), 0.55f, 2.4f);
+        if (h > w)
+            s = Math.Clamp(w / 300f, 0.55f, 2.4f);
         if (!np.HasSession)
         {
             using var f = Font(theme, 15 * s);
             DrawGlyph(g, Glyph.Lyrics, new RectangleF(w / 2f - 16 * s, h / 2f - 34 * s, 32 * s, 32 * s), Muted);
-            DrawText(g, "Nada tocando no Spotify", f, Muted, new RectangleF(0, h / 2f + 4 * s, w, f.Height * 1.4f), center: true);
+            DrawText(g, "Nada tocando no Spotify", f, Muted, new RectangleF(0, h / 2f + 4 * s, w, f.Height * 2.6f), center: true, wrap: true);
             return ToFrame(bmp);
         }
         var pad = 12 * s;
@@ -324,7 +415,7 @@ public static partial class Renderer
         if (h >= 130 * Math.Max(1, s) && h > 120)
         {
             // Cabeçalho: capa pequena, música e artista
-            var art = 34 * s;
+            var art = Math.Max(34 * s, 30);
             if (np.Art is { } image)
                 DrawArt(g, image, new Rectangle((int)pad, (int)pad, (int)art, (int)art), (int)(5 * s));
             else
@@ -337,7 +428,8 @@ public static partial class Renderer
             top = pad + art + 8 * s;
         }
         var view = new PlayerView(np, now, default, Hit.None, true, lyrics, null, true, fullscreen, null);
-        DrawLyrics(g, theme, RectangleF.FromLTRB(pad, top, w - pad, h - pad * 0.6f), view, s * 1.15f);
+        DrawLyricsWrapped(g, theme, RectangleF.FromLTRB(pad, top, w - pad, h - pad * 0.6f), view,
+            15 * s * 1.15f * Math.Clamp(fontScale, 0.5f, 3f));
         return ToFrame(bmp);
     }
 
@@ -767,7 +859,8 @@ public static partial class Renderer
     /// </summary>
     internal static void DrawBackdrop(Graphics g, PixelSize size, Color background)
     {
-        var side = size.Height * 1.25f;
+        // Pelo menor lado: num tile em pé a logo não sobe por trás do texto.
+        var side = Math.Min(size.Height, size.Width * 0.8f) * 1.25f;
         var box = new RectangleF(size.Width - side * 0.64f, size.Height - side * 0.7f, side, side);
         DrawSpotifyLogo(g, box, Mix(background, Accent, BackdropStrength), background);
     }

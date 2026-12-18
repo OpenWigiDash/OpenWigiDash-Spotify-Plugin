@@ -22,6 +22,13 @@ public abstract class SpotifyWidgetBase : IWidget
 
     public abstract WidgetManifest Manifest { get; }
 
+    /// <summary>Tamanhos dos botões (Aleatório, Tocar, Próxima, Anterior, Aparelhos): em pé, deitado e quadrado.</summary>
+    protected static readonly WidgetSize[] ButtonSizes =
+    [
+        WidgetSize.Mini, new(2, 1), new(1, 2), WidgetSize.Small, new(3, 2), new(2, 3), new(3, 3), WidgetSize.Wide,
+        new(2, 4), new(3, 4), WidgetSize.Large, new(6, 2),
+    ];
+
     protected static WidgetManifest CreateManifest(Guid id, string name, string description, params WidgetSize[] sizes) => new()
     {
         Id = id,
@@ -530,8 +537,8 @@ public sealed class NowPlayingWidget : SpotifyWidgetBase
         "No alto: curtir, adicionar em playlist, letra sincronizada, fila, trocar o aparelho que toca e tela cheia. " +
         "Mostra e controla também o que toca no celular ou em outro aparelho. Curtir, playlist, fila, aparelhos, " +
         "aleatório e repetir pedem a conta (Premium) conectada na página do plugin.",
-        WidgetSize.Small, WidgetSize.Wide, new WidgetSize(3, 4), WidgetSize.Large,
-        new WidgetSize(6, 4), new WidgetSize(6, 6), new WidgetSize(8, 6), new WidgetSize(10, 6), new WidgetSize(10, 8)).WithFullscreen();
+        WidgetSize.Small, new WidgetSize(2, 3), new WidgetSize(3, 3), WidgetSize.Wide, new WidgetSize(6, 2), new WidgetSize(3, 4), WidgetSize.Large, new WidgetSize(6, 3), new WidgetSize(6, 4), new WidgetSize(8, 4), new WidgetSize(10, 4),
+        new WidgetSize(3, 6), new WidgetSize(4, 6), new WidgetSize(6, 6), new WidgetSize(8, 6), new WidgetSize(10, 6), new WidgetSize(3, 8), new WidgetSize(4, 8), new WidgetSize(6, 8), new WidgetSize(10, 8)).WithFullscreen();
 
     private static readonly NowPlaying Sample = new(true, true, "Nome da música", "Artista", false,
         TimeSpan.FromSeconds(80), TimeSpan.FromSeconds(214), DateTimeOffset.MinValue, null, "Álbum");
@@ -981,7 +988,8 @@ public sealed class ShortcutWidget : SpotifyWidgetBase
         "Botão fixo com a capa de uma playlist, artista, álbum ou música. O botão verde toca (de novo pausa); no resto " +
         "do card abre a lista para escolher a música, ou os álbuns e playlists do artista. Escolha nas configurações do " +
         "widget. Precisa da conta Premium conectada.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide, WidgetSize.Large).WithFullscreen();
+        WidgetSize.Mini, new WidgetSize(2, 1), WidgetSize.Small, new WidgetSize(3, 2), new WidgetSize(2, 3), new WidgetSize(3, 3), WidgetSize.Wide, new WidgetSize(2, 4), new WidgetSize(3, 4), WidgetSize.Large, new WidgetSize(6, 2),
+        new WidgetSize(6, 3), new WidgetSize(6, 4), new WidgetSize(4, 6), new WidgetSize(8, 4), new WidgetSize(10, 4)).WithFullscreen();
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderShortcut(pixelSize, Theme, "Minha playlist", "Playlist", null, false, false, false, null));
@@ -1165,7 +1173,8 @@ public sealed class QrWidget : SpotifyWidgetBase
         "Spotify: QR Code",
         "Jam: inicie a Jam no Spotify e copie o convite; o QR aparece sozinho. Toque no QR para tela cheia e no texto " +
         "para copiar o link de novo e mandar para alguém. Também mostra a música tocando ou um link fixo.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide, WidgetSize.Large, new WidgetSize(6, 6)).WithFullscreen();
+        WidgetSize.Mini, WidgetSize.Small, new WidgetSize(3, 2), new WidgetSize(2, 3), new WidgetSize(3, 3), WidgetSize.Wide, new WidgetSize(2, 4), new WidgetSize(3, 4), WidgetSize.Large, new WidgetSize(6, 3), new WidgetSize(6, 4),
+        new WidgetSize(8, 4), new WidgetSize(10, 4), new WidgetSize(3, 6), new WidgetSize(4, 6), new WidgetSize(6, 6), new WidgetSize(4, 8)).WithFullscreen();
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderQr(pixelSize, Theme, QrInstance.Encode("https://open.spotify.com/"),
@@ -1374,7 +1383,7 @@ public sealed class ShuffleWidget : SpotifyWidgetBase
         new Guid("2b8d5f71-9c34-4a06-8e2b-f61c7d3a5e90"),
         "Spotify: Aleatório",
         "Liga e desliga a ordem aleatória. Fica verde quando ligada. Precisa da conta Premium conectada.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide);
+        ButtonSizes);
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderButton(pixelSize, Theme, Glyph.Shuffle, "Aleatório", null, false));
@@ -1532,7 +1541,7 @@ public sealed class PlayPauseWidget : SpotifyWidgetBase
         new Guid("a3c7e2d4-1f58-4b6a-8e3d-6c9b0f2a4e71"),
         "Spotify: Tocar/Pausar",
         "Toque pausa ou volta a tocar. Sem nada tocando, abre o Spotify.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide);
+        ButtonSizes);
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderButton(pixelSize, Theme, Glyph.Play, "Tocar", null, false));
@@ -1562,7 +1571,7 @@ public sealed class NextWidget : SpotifyWidgetBase
         new Guid("e8146b0a-92d3-4f7c-b5e1-3a7d9c6f0b28"),
         "Spotify: Próxima",
         "Toque pula para a próxima música.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide);
+        ButtonSizes);
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderButton(pixelSize, Theme, Glyph.Next, "Próxima", null, false));
@@ -1586,7 +1595,7 @@ public sealed class PreviousWidget : SpotifyWidgetBase
         new Guid("4d92a6f1-0c3b-4e85-a7f2-9b1e5d8c3a64"),
         "Spotify: Anterior",
         "Toque volta para a música anterior (ou para o começo da atual, como no Spotify).",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide);
+        ButtonSizes);
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderButton(pixelSize, Theme, Glyph.Previous, "Anterior", null, false));
@@ -1612,24 +1621,65 @@ public sealed class LyricsWidget : SpotifyWidgetBase
         new Guid("9e4c2b17-5a83-4f6d-b1e0-7c3d8a2f6e15"),
         "Spotify: Letra",
         "Letra sincronizada da música que está tocando (no PC ou no celular), linha por linha. Toque para tela cheia.",
-        WidgetSize.Wide, WidgetSize.Large, new WidgetSize(6, 2), new WidgetSize(6, 4), new WidgetSize(6, 6), new WidgetSize(10, 4))
+        WidgetSize.Small, new WidgetSize(3, 2), new WidgetSize(2, 3), new WidgetSize(3, 3), WidgetSize.Wide, new WidgetSize(4, 3), new WidgetSize(2, 4), new WidgetSize(3, 4), WidgetSize.Large, new WidgetSize(6, 2), new WidgetSize(6, 3),
+        new WidgetSize(6, 4), new WidgetSize(8, 4), new WidgetSize(10, 4), new WidgetSize(2, 6), new WidgetSize(3, 6), new WidgetSize(4, 6), new WidgetSize(6, 6), new WidgetSize(8, 6), new WidgetSize(10, 6), new WidgetSize(4, 8))
         .WithFullscreen();
 
     private static readonly LyricsResult SampleLyrics = new("", [new(TimeSpan.Zero, "Primeira linha da letra"),
-        new(TimeSpan.FromSeconds(20), "A linha que está tocando agora"), new(TimeSpan.FromSeconds(40), "A próxima linha")], true, false, false);
+        new(TimeSpan.FromSeconds(5), "Uma linha que já passou"), new(TimeSpan.FromSeconds(10), "Outra que já tocou"),
+        new(TimeSpan.FromSeconds(20), "A linha que está tocando agora"), new(TimeSpan.FromSeconds(40), "A próxima linha"),
+        new(TimeSpan.FromSeconds(50), "Linha comprida que quebra em duas quando o widget é estreito"),
+        new(TimeSpan.FromSeconds(60), "E mais uma depois"), new(TimeSpan.FromSeconds(70), "Até o fim da música")], true, false, false);
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderLyricsWidget(pixelSize, Theme, new NowPlaying(true, true, "Nome da música",
             "Artista", false, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(200), DateTimeOffset.MinValue, null, ""), DateTimeOffset.UtcNow,
             SampleLyrics, false));
 
-    public override ValueTask<IWidgetInstance> CreateInstanceAsync(IWidgetContext context, CancellationToken cancellationToken) =>
-        ValueTask.FromResult<IWidgetInstance>(new LyricsInstance(context));
+    public override async ValueTask<IWidgetInstance> CreateInstanceAsync(IWidgetContext context, CancellationToken cancellationToken)
+    {
+        var instance = new LyricsInstance(context);
+        await instance.LoadAsync(cancellationToken).ConfigureAwait(false);
+        return instance;
+    }
+}
+
+/// <summary>Configurações do widget de Letra.</summary>
+public sealed record LyricsOptions
+{
+    /// <summary>Tamanho da letra em % do normal (60 a 200).</summary>
+    public int FontPercent { get; init; } = 100;
+
+    public float FontScale => Math.Clamp(FontPercent, 60, 200) / 100f;
+
+    public static string Label(int percent) => percent switch
+    {
+        < 90 => "pequena",
+        < 115 => "normal",
+        < 145 => "grande",
+        < 180 => "maior",
+        _ => "enorme",
+    };
 }
 
 public sealed class LyricsInstance : SpotifyInstanceBase
 {
+    private const string Key = "letra";
     private bool _fullscreen;
+
+    public LyricsOptions Options { get; private set; } = new();
+
+    public override Type? SettingsComponent => typeof(LyricsSettings);
+
+    internal async Task LoadAsync(CancellationToken ct) =>
+        Options = await Context.Settings.GetJsonAsync(Key, new LyricsOptions(), ct).ConfigureAwait(false) ?? new();
+
+    public async Task SaveAsync(LyricsOptions options)
+    {
+        Options = options;
+        await Context.Settings.SetJsonAsync(Key, options).ConfigureAwait(false);
+        Context.RequestRender();
+    }
 
     public LyricsInstance(IWidgetContext context) : base(context)
     {
@@ -1647,7 +1697,8 @@ public sealed class LyricsInstance : SpotifyInstanceBase
         var now = Context.Host.Time.GetUtcNow();
         var (np, _) = NowPlayingInstance.Current(now);
         var lyrics = np.HasSession ? Lyrics.Shared.For(np) : null;
-        return ValueTask.FromResult(Renderer.RenderLyricsWidget(Context.PixelSize, Context.Theme, np, now, lyrics, _fullscreen));
+        return ValueTask.FromResult(Renderer.RenderLyricsWidget(Context.PixelSize, Context.Theme, np, now, lyrics, _fullscreen,
+            Options.FontScale));
     }
 
     public override ValueTask OnFullscreenChangedAsync(bool fullscreen, CancellationToken cancellationToken)
@@ -1679,7 +1730,7 @@ public sealed class DevicesWidget : SpotifyWidgetBase
         "Spotify: Aparelhos",
         "Mostra onde o Spotify está tocando (este PC, celular, caixa, TV). Toque para escolher outro aparelho e passar " +
         "a música para ele, como o botão Conectar do Spotify. Pede a conta (Premium) conectada.",
-        WidgetSize.Mini, WidgetSize.Small, WidgetSize.Wide).WithFullscreen();
+        ButtonSizes).WithFullscreen();
 
     public override ValueTask<WidgetFrame?> GetPreviewAsync(WidgetSize size, PixelSize pixelSize, CancellationToken cancellationToken) =>
         ValueTask.FromResult<WidgetFrame?>(Renderer.RenderDeviceCard(pixelSize, Theme, "Smartphone", "iPhone", true, false));
