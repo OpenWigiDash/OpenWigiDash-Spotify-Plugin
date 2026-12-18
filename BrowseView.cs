@@ -329,10 +329,10 @@ public sealed class BrowseLayout
         var play = new RectangleF(pad, ay, 52 * s, 52 * s);
         // Fila e aparelhos: sem ordenar nem filtrar (a ordem é a do player); aparelhos sem aleatório nem modo de exibição.
         var shuffle = st.IsDevices ? RectangleF.Empty : new RectangleF(play.Right + 14 * s, ay + 9 * s, 34 * s, 34 * s);
-        var locateRect = locate && !shuffle.IsEmpty ? new RectangleF(shuffle.Right + 16 * s, ay + 10 * s, 150 * s, 32 * s) : RectangleF.Empty;
+        var locateRect = locate && !shuffle.IsEmpty ? new RectangleF(shuffle.Right + 16 * s, ay + 10 * s, 176 * s, 32 * s) : RectangleF.Empty;
         var view = st.IsDevices ? RectangleF.Empty : new RectangleF(w - pad - 52 * s, ay + 10 * s, 52 * s, 32 * s);
         var filter = st.Plain ? RectangleF.Empty : new RectangleF(view.Left - 10 * s - 190 * s, ay + 10 * s, 190 * s, 32 * s);
-        var sort = st.Plain ? RectangleF.Empty : new RectangleF(filter.Left - 10 * s - 220 * s, ay + 10 * s, 220 * s, 32 * s);
+        var sort = st.Plain ? RectangleF.Empty : new RectangleF(filter.Left - 10 * s - 250 * s, ay + 10 * s, 250 * s, 32 * s);
 
         var footerY = h - 14 * s - 48 * s;
         var columnsShown = st.Mode != BrowseMode.Grid && !st.Artist && !st.IsDevices;
