@@ -1008,8 +1008,11 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
     private bool _pressed;
     private bool _fullscreen;
 
+    // A cada volta pré-carrega a lista do atalho (só a primeira vez: depois já está guardada), para o toque abrir na hora.
     public ShortcutInstance(IWidgetContext context) : base(context) =>
-        _ = LoopAsync(TimeSpan.FromSeconds(5), () => Task.CompletedTask);
+        _ = LoopAsync(TimeSpan.FromSeconds(5), () => Options.Uri is { } uri && CanBrowse(uri)
+            ? Account.PrefetchAsync(uri, Options.Title, Options.ImageUrl, Context.Stopping)
+            : Task.CompletedTask);
 
     public ShortcutOptions Options { get; private set; } = new();
 

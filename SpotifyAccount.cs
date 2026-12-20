@@ -27,8 +27,9 @@ public sealed record TrackMeta(IReadOnlyList<string> Artists, string Album, long
 /// <summary>Um lugar do "Salvar em": playlist (Id = id da playlist) ou as Curtidas.</summary>
 public sealed record SaveTarget(string Id, string Name, string Subtitle, string? ImageUrl, bool Liked = false);
 
+/// <c>Partial</c>: só a primeira página das músicas chegou; o resto ainda está vindo.
 public sealed record ContextPage(string Label, string Title, string? Owner, string? Details, string? ImageUrl, int Total,
-    IReadOnlyList<ListItem> Items, bool Artist = false, bool Plain = false);
+    IReadOnlyList<ListItem> Items, bool Artist = false, bool Plain = false, bool Partial = false);
 
 /// <summary>Faixa tocando agora, como a API do Spotify conhece.</summary>
 public sealed record TrackInfo(string Uri, string Title, string Artists, string Album, TimeSpan Duration, string? ImageUrl, string? Url, bool? Liked);
@@ -86,7 +87,12 @@ public sealed class SpotifyAccount
     private Token? _token;
     private bool _loaded;
     private string? _userId;
+    private string? _displayName;
     private string? _likedUri;
+    // Última versão de cada playlist/álbum/artista aberto: reabrir mostra na hora e atualiza por trás.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ContextPage> _pages = new();
+    private readonly SemaphoreSlim _prefetchGate = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _prefetchFailed = new();
     // Músicas que passaram desde que o plugin abriu (a mais recente primeiro). O histórico do Spotify demora minutos.
     private readonly List<ListItem> _sessionHistory = [];
     private bool? _liked;
@@ -280,6 +286,8 @@ public sealed class SpotifyAccount
             _sessionHistory.Clear();
         _likedUri = null;
         _liked = null;
+        _displayName = null;
+        _pages.Clear();
         LastStartedUri = null;
     }
 
@@ -890,17 +898,23 @@ public sealed class SpotifyAccount
 
     /// <summary>
     /// Playlist, álbum ou Curtidas inteiros, com o cabeçalho (dono, número de músicas e duração). A primeira página diz o
-    /// total; as outras vêm em paralelo (3 por vez), então 700 músicas chegam em 2 a 3 segundos.
+    /// total; as outras vêm em paralelo. Cada página leva ~0,5 s, então 700 músicas levam 2 a 3 segundos: quem passa
+    /// <paramref name="partial"/> recebe antes as primeiras 50 (com <c>Partial</c>) para mostrar já. <paramref name="max"/>
+    /// limita quantas buscar (a pré-carga pega só a primeira página).
     /// </summary>
-    public async Task<ContextPage?> GetContextPageAsync(string contextUri, string? title, string? fallbackImage = null)
+    public async Task<ContextPage?> GetContextPageAsync(string contextUri, string? title, string? fallbackImage = null,
+        Action<ContextPage>? partial = null, int max = MaxTracks)
     {
         var current = Player?.Track?.Uri;
         if (IsLiked(contextUri))
         {
-            var me = await RequestAsync(HttpMethod.Get, "me", null).ConfigureAwait(false);
-            var (rows, total) = await PagedAsync(o => $"me/tracks?limit=50&offset={o}", 50).ConfigureAwait(false);
-            var items = Tracks(rows, r => r?["track"], null, null, LikedUri, current);
-            return new ContextPage("Playlist", "Músicas Curtidas", me?["display_name"]?.GetValue<string>(), null, LikedImage, total, items);
+            var ownerTask = DisplayNameAsync();
+            var (rows, total) = await PagedAsync(o => $"me/tracks?limit=50&offset={o}", 50, max, partial is null ? null : async (first, n) =>
+                partial(Liked(first, n, await ownerTask.ConfigureAwait(false), true))).ConfigureAwait(false);
+            return Liked(rows, total, await ownerTask.ConfigureAwait(false), rows.Count < Math.Min(total, MaxTracks));
+
+            ContextPage Liked(List<JsonNode?> r, int n, string? owner, bool part) =>
+                new("Playlist", "Músicas Curtidas", owner, null, LikedImage, n, Tracks(r, x => x?["track"], null, null, LikedUri, current), Partial: part);
         }
         var parts = contextUri.Split(':');
         if (parts.Length < 3)
@@ -913,10 +927,10 @@ public sealed class SpotifyAccount
             var name = album?["name"]?.GetValue<string>() ?? title ?? "";
             var rows = new List<JsonNode?>();
             var page = album?["tracks"];
-            while (page is not null && rows.Count < MaxTracks)
+            while (page is not null && rows.Count < max)
             {
                 rows.AddRange(page["items"] as JsonArray ?? []);
-                if (page["next"]?.GetValue<string>() is not { } next)
+                if (page["next"]?.GetValue<string>() is not { } next || rows.Count >= max)
                     break;
                 page = await RequestAsync(HttpMethod.Get, next.Replace("https://api.spotify.com/v1/", "", StringComparison.Ordinal), null).ConfigureAwait(false);
             }
@@ -928,16 +942,21 @@ public sealed class SpotifyAccount
                 "compilation" => "Coletânea",
                 _ => "Álbum",
             };
+            var albumTotal = album?["total_tracks"]?.GetValue<int>() ?? rows.Count;
             return new ContextPage(label, name, artists, date.Length >= 4 ? date[..4] : null, PickImage(album?["images"], 300) ?? fallbackImage,
-                album?["total_tracks"]?.GetValue<int>() ?? rows.Count, Tracks(rows, r => r, image, name, contextUri, current));
+                albumTotal, Tracks(rows, r => r, image, name, contextUri, current), Partial: rows.Count < Math.Min(albumTotal, MaxTracks));
         }
         if (type != "playlist")
             return null;
         var headTask = HeadAsync();
-        var (prow, ptotal) = await PagedAsync(o => $"playlists/{id}/items?limit=50&offset={o}", 50).ConfigureAwait(false);
-        var head = await headTask.ConfigureAwait(false);
-        return new ContextPage("Playlist", head?["name"]?.GetValue<string>() ?? title ?? "", head?["owner"]?["display_name"]?.GetValue<string>(),
-            null, PickImage(head?["images"], 300) ?? fallbackImage, ptotal, Tracks(prow, r => r?["item"] ?? r?["track"], null, null, contextUri, current));
+        var (prow, ptotal) = await PagedAsync(o => $"playlists/{id}/items?limit=50&offset={o}", 50, max, partial is null ? null : async (first, n) =>
+            partial(Playlist(first, n, await headTask.ConfigureAwait(false), true))).ConfigureAwait(false);
+        return Playlist(prow, ptotal, await headTask.ConfigureAwait(false), prow.Count < Math.Min(ptotal, MaxTracks));
+
+        ContextPage Playlist(List<JsonNode?> rows, int total, JsonNode? head, bool part) =>
+            new("Playlist", head?["name"]?.GetValue<string>() ?? title ?? "", head?["owner"]?["display_name"]?.GetValue<string>(),
+                null, PickImage(head?["images"], 300) ?? fallbackImage, total, Tracks(rows, r => r?["item"] ?? r?["track"], null, null, contextUri, current),
+                Partial: part);
 
         async Task<JsonNode?> HeadAsync()
         {
@@ -952,18 +971,99 @@ public sealed class SpotifyAccount
         }
     }
 
-    /// <summary>Todas as páginas de uma lista paginada (<c>items</c> + <c>total</c>), até <see cref="MaxTracks"/>.</summary>
-    private async Task<(List<JsonNode?> Rows, int Total)> PagedAsync(Func<int, string> path, int size)
+    /// <summary>Nome da conta (dono das Curtidas). Guardado depois da primeira vez.</summary>
+    private async Task<string?> DisplayNameAsync()
     {
-        var first = await RequestAsync(HttpMethod.Get, path(0), null).ConfigureAwait(false);
-        var total = first?["total"]?.GetValue<int>() ?? 0;
-        var rows = new List<JsonNode?>(first?["items"] as JsonArray ?? []);
+        if (_displayName is { } known)
+            return known;
+        try
+        {
+            var me = await RequestAsync(HttpMethod.Get, "me", null).ConfigureAwait(false);
+            _userId ??= me?["id"]?.GetValue<string>();
+            return _displayName = me?["display_name"]?.GetValue<string>();
+        }
+        catch (SpotifyApiException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A última versão guardada de <paramref name="uri"/> (pode estar velha ou ser só a primeira página).</summary>
+    public ContextPage? CachedPage(string uri) => _pages.TryGetValue(uri, out var page) ? page : null;
+
+    /// <summary>Guarda a versão que está na tela (com o que foi tirado ou movido) para abrir na hora da próxima vez.</summary>
+    public void RememberPage(string uri, ContextPage page)
+    {
+        if (page.Plain)
+            return;
+        // Uma primeira página não apaga a lista inteira que já estava guardada.
+        if (page.Partial && _pages.TryGetValue(uri, out var had) && !had.Partial)
+            return;
+        _pages[uri] = page;
+    }
+
+    /// <summary>
+    /// Busca em segundo plano a primeira página (só se ainda não tiver nada guardado), para o primeiro toque no atalho
+    /// abrir na hora. Uma de cada vez, com folga entre elas, para não gastar o limite da API de uma vez.
+    /// </summary>
+    public async Task PrefetchAsync(string uri, string? title, string? image, CancellationToken ct)
+    {
+        if (_pages.ContainsKey(uri) || !Connected || NeedsReconnect ||
+            (_prefetchFailed.TryGetValue(uri, out var failed) && DateTimeOffset.UtcNow - failed < TimeSpan.FromMinutes(10)))
+            return;
+        await _prefetchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_pages.ContainsKey(uri) || DateTimeOffset.UtcNow < _backoffUntil)
+                return;
+            var page = uri.Contains(":artist:", StringComparison.Ordinal)
+                ? await GetArtistContextAsync(uri, title ?? "", image).ConfigureAwait(false)
+                : await GetContextPageAsync(uri, title, image, max: 50).ConfigureAwait(false);
+            if (page is not null)
+                _pages.TryAdd(uri, page);
+            await Task.Delay(TimeSpan.FromSeconds(1.5), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SpotifyApiException or HttpRequestException or TaskCanceledException)
+        {
+            // Sem pré-carga: abre carregando, como antes. Tenta de novo só daqui a um tempo.
+            _prefetchFailed[uri] = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            _prefetchGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Todas as páginas de uma lista paginada (<c>items</c> + <c>total</c>), até <paramref name="max"/>. Depois da
+    /// primeira, as outras saem em paralelo e <paramref name="first"/> recebe a primeira enquanto elas chegam.
+    /// </summary>
+    private async Task<(List<JsonNode?> Rows, int Total)> PagedAsync(Func<int, string> path, int size, int max = MaxTracks,
+        Func<List<JsonNode?>, int, Task>? first = null)
+    {
+        var head = await RequestAsync(HttpMethod.Get, path(0), null).ConfigureAwait(false);
+        var total = head?["total"]?.GetValue<int>() ?? 0;
+        var rows = new List<JsonNode?>(head?["items"] as JsonArray ?? []);
         var offsets = new List<int>();
-        for (var o = size; o < Math.Min(total, MaxTracks); o += size)
+        for (var o = size; o < Math.Min(total, Math.Min(max, MaxTracks)); o += size)
             offsets.Add(o);
+        if (offsets.Count == 0)
+            return (rows, total);
         var pages = new JsonNode?[offsets.Count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, offsets.Count), new ParallelOptions { MaxDegreeOfParallelism = 3 },
-            async (i, _) => pages[i] = await RequestAsync(HttpMethod.Get, path(offsets[i]), null).ConfigureAwait(false)).ConfigureAwait(false);
+        var rest = Parallel.ForEachAsync(Enumerable.Range(0, offsets.Count), new ParallelOptions { MaxDegreeOfParallelism = 4 },
+            async (i, _) => pages[i] = await RequestAsync(HttpMethod.Get, path(offsets[i]), null).ConfigureAwait(false));
+        if (first is not null)
+        {
+            try
+            {
+                await first([.. rows], total).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger?.LogDebug(ex, "Primeira página da lista");
+            }
+        }
+        await rest.ConfigureAwait(false);
         foreach (var page in pages)
             rows.AddRange(page?["items"] as JsonArray ?? []);
         return (rows, total);
@@ -1020,48 +1120,66 @@ public sealed class SpotifyAccount
     public async Task<IReadOnlyList<ListItem>> GetArtistPageAsync(string artistUri, string artistName)
     {
         var id = artistUri.Split(':')[^1];
-        var list = new List<ListItem>();
-        try
-        {
-            var found = await RequestAsync(HttpMethod.Get, "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(artistName), null).ConfigureAwait(false);
-            foreach (var p in (found?["playlists"]?["items"] as JsonArray ?? []).Where(p => p is not null))
-            {
-                var name = p!["name"]?.GetValue<string>() ?? "";
-                if (!name.Contains(artistName, StringComparison.OrdinalIgnoreCase) || p["uri"]?.GetValue<string>() is not { } uri)
-                    continue;
-                var owner = p["owner"]?["display_name"]?.GetValue<string>();
-                list.Add(new ListItem(uri, name, "Playlist" + (owner is null ? "" : " · " + owner), PickImage(p["images"], 64), Kind: "playlist",
-                    Meta: new TrackMeta([owner ?? ""], "", 0, null, list.Count, "playlist")));
-                if (list.Count == 4)
-                    break;
-            }
-        }
-        catch (SpotifyApiException)
-        {
-            // Sem busca: mostra só os álbuns.
-        }
-
-        var albums = new List<(string Date, ListItem Item)>();
-        for (var offset = 0; offset < 60; offset += 10)
-        {
-            var page = await RequestAsync(HttpMethod.Get, $"artists/{id}/albums?include_groups=album,single&limit=10&offset={offset}", null).ConfigureAwait(false);
-            var items = page?["items"] as JsonArray ?? [];
-            foreach (var a in items)
-            {
-                if (a?["uri"]?.GetValue<string>() is not { } uri)
-                    continue;
-                var date = a["release_date"]?.GetValue<string>() ?? "";
-                var group = a["album_type"]?.GetValue<string>() ?? "album";
-                var kind = group switch { "single" => "Single", "compilation" => "Coletânea", _ => "Álbum" };
-                var year = date.Length >= 4 ? " · " + date[..4] : "";
-                albums.Add((date, new ListItem(uri, a["name"]?.GetValue<string>() ?? "", kind + year, PickImage(a["images"], 64), Kind: "album",
-                    Meta: new TrackMeta([], "", 0, null, 0, group, date))));
-            }
-            if (items.Count < 10 || page?["next"] is null)
-                break;
-        }
+        // Busca das playlists e álbuns ao mesmo tempo (antes uma esperava a outra, página por página).
+        var playlistsTask = ArtistPlaylistsAsync();
+        var albumsTask = ArtistAlbumsAsync();
+        var list = await playlistsTask.ConfigureAwait(false);
+        var albums = await albumsTask.ConfigureAwait(false);
         list.AddRange(albums.OrderByDescending(a => a.Date, StringComparer.Ordinal).Select(a => a.Item).DistinctBy(a => a.Title.ToLowerInvariant()));
         return list.Select((item, i) => item with { Meta = item.Meta! with { Position = i } }).ToList();
+
+        async Task<List<ListItem>> ArtistPlaylistsAsync()
+        {
+            var found = new List<ListItem>();
+            try
+            {
+                var search = await RequestAsync(HttpMethod.Get, "search?type=playlist&limit=10&q=" + Uri.EscapeDataString(artistName), null).ConfigureAwait(false);
+                foreach (var p in (search?["playlists"]?["items"] as JsonArray ?? []).Where(p => p is not null))
+                {
+                    var name = p!["name"]?.GetValue<string>() ?? "";
+                    if (!name.Contains(artistName, StringComparison.OrdinalIgnoreCase) || p["uri"]?.GetValue<string>() is not { } uri)
+                        continue;
+                    var owner = p["owner"]?["display_name"]?.GetValue<string>();
+                    found.Add(new ListItem(uri, name, "Playlist" + (owner is null ? "" : " · " + owner), PickImage(p["images"], 64), Kind: "playlist",
+                        Meta: new TrackMeta([owner ?? ""], "", 0, null, found.Count, "playlist")));
+                    if (found.Count == 4)
+                        break;
+                }
+            }
+            catch (SpotifyApiException)
+            {
+                // Sem busca: mostra só os álbuns.
+            }
+            return found;
+        }
+
+        async Task<List<(string Date, ListItem Item)>> ArtistAlbumsAsync()
+        {
+            string Path(int offset) => $"artists/{id}/albums?include_groups=album,single&limit=10&offset={offset}";
+            var first = await RequestAsync(HttpMethod.Get, Path(0), null).ConfigureAwait(false);
+            var pages = new List<JsonNode?> { first };
+            var total = first?["total"]?.GetValue<int>() ?? 0;
+            if (first?["next"] is not null)
+            {
+                // A primeira diz quantos são: as outras (até 60) saem juntas.
+                var offsets = Enumerable.Range(1, 5).Select(i => i * 10).Where(o => o < total).ToList();
+                pages.AddRange(await Task.WhenAll(offsets.Select(o => RequestAsync(HttpMethod.Get, Path(o), null))).ConfigureAwait(false));
+            }
+            var albums = new List<(string Date, ListItem Item)>();
+            foreach (var page in pages)
+                foreach (var a in page?["items"] as JsonArray ?? [])
+                {
+                    if (a?["uri"]?.GetValue<string>() is not { } uri)
+                        continue;
+                    var date = a["release_date"]?.GetValue<string>() ?? "";
+                    var group = a["album_type"]?.GetValue<string>() ?? "album";
+                    var kind = group switch { "single" => "Single", "compilation" => "Coletânea", _ => "Álbum" };
+                    var year = date.Length >= 4 ? " · " + date[..4] : "";
+                    albums.Add((date, new ListItem(uri, a["name"]?.GetValue<string>() ?? "", kind + year, PickImage(a["images"], 64), Kind: "album",
+                        Meta: new TrackMeta([], "", 0, null, 0, group, date))));
+                }
+            return albums;
+        }
     }
 
     /// <summary>Página do artista com o cabeçalho (foto redonda, nome e quantos lançamentos).</summary>
