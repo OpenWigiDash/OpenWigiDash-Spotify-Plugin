@@ -799,7 +799,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             ShowToast(await Account.SetVolumeAsync((int)Math.Round(fraction * 100)).ConfigureAwait(false));
             return;
         }
-        if (IsThisPc(Account.Player))
+        if (AppVolumeByAccount(Account.Player))
         {
             // A barra é a mesma do app: muda o volume do app pela conta. Se o mixer do Windows estava mudo, solta,
             // senão a barra anda e nada sai.
@@ -821,12 +821,18 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     /// conta, vale o mixer.
     /// </summary>
     public static VolumeState LocalVolume(VolumeState mixer, PlayerState? player) =>
-        IsThisPc(player) && player!.VolumePercent is int app
+        AppVolumeByAccount(player) && player!.VolumePercent is int app
             ? new VolumeState(app / 100f, app == 0 || mixer.Muted)
             : mixer;
 
     /// <summary>O Spotify deste PC está com o volume do app em 0 (mudo pelo próprio app).</summary>
-    public static bool AppMuted(PlayerState? player) => IsThisPc(player) && player!.VolumePercent == 0;
+    public static bool AppMuted(PlayerState? player) => AppVolumeByAccount(player) && player!.VolumePercent == 0;
+
+    /// <summary>
+    /// O volume deste PC vai pela conta (o mesmo da barra do app)? Só se a conta vê este PC e o Spotify não mandou
+    /// esperar: com a API bloqueada (cota do dia) a barra e o mudo passam para o mixer do Windows, que sempre funciona.
+    /// </summary>
+    private static bool AppVolumeByAccount(PlayerState? player) => IsThisPc(player) && SpotifyAccount.Shared.BlockedUntil is null;
 
     /// <summary>A conta vê o Spotify deste PC e deixa mudar o volume dele.</summary>
     public static bool IsThisPc(PlayerState? player) =>
@@ -837,9 +843,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         if (!remote)
         {
             var player = Account.Player;
-            if (!IsThisPc(player))
+            if (!AppVolumeByAccount(player))
             {
-                // Sem conta (ou a conta não vê este PC): só o mixer do Windows.
+                // Sem conta (ou a conta não vê este PC, ou está bloqueada): só o mixer do Windows.
                 await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
                 Context.RequestRender();
                 return;
