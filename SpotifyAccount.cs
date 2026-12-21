@@ -322,7 +322,7 @@ public sealed class SpotifyAccount
             return;
         }
         var now = DateTimeOffset.UtcNow;
-        if (now < _backoffUntil || (!force && now - _lastPoll < (minAge ?? TimeSpan.FromSeconds(3))))
+        if (now < _backoffUntil || (!force && now - _lastPoll < (minAge ?? PollInterval)))
             return;
         if (!await _pollGate.WaitAsync(0).ConfigureAwait(false))
             return;
@@ -364,7 +364,7 @@ public sealed class SpotifyAccount
         }
         catch (SpotifyApiException ex) when (ex.Status == 429)
         {
-            _backoffUntil = DateTimeOffset.UtcNow + (ex.RetryAfter ?? TimeSpan.FromSeconds(30));
+            // RequestAsync já marcou até quando esperar.
         }
         catch (Exception ex)
         {
@@ -375,6 +375,29 @@ public sealed class SpotifyAccount
             _pollGate.Release();
         }
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// De quanto em quanto tempo ler o player sozinho. O Spotify conta os pedidos por dia (cota do modo de
+    /// desenvolvimento, sem número publicado) e, ao passar, recusa tudo por horas. A barra anda sozinha entre as leituras.
+    /// Tocando neste PC: 15 s (o Windows já avisa na hora quando a música troca ou pausa, e aí lê na hora); tocando em
+    /// outro aparelho: 5 s; parado ou sem nada: 30 s.
+    /// </summary>
+    private TimeSpan PollInterval => Player is not { IsPlaying: true } p ? TimeSpan.FromSeconds(30)
+        : p.IsLocal && MediaSession.Shared.Current is { HasSession: true, IsSpotify: true } ? TimeSpan.FromSeconds(15)
+        : TimeSpan.FromSeconds(5);
+
+    /// <summary>Até quando o Spotify mandou esperar (cota do dia estourada ou pedidos demais de uma vez).</summary>
+    public DateTimeOffset? BlockedUntil => DateTimeOffset.UtcNow < _backoffUntil ? _backoffUntil : null;
+
+    /// <summary>Aviso para quando o Spotify mandou esperar, com a hora em que volta se for longe.</summary>
+    internal static string WaitText(bool quota, DateTimeOffset until)
+    {
+        var left = until - DateTimeOffset.UtcNow;
+        if (!quota && left < TimeSpan.FromMinutes(2))
+            return "Spotify pediu para esperar um pouco";
+        var at = until.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        return quota ? $"Limite diário do Spotify atingido. Volta às {at}" : $"Spotify pediu para esperar. Volta às {at}";
     }
 
     /// <summary>Lê de novo logo depois de um comando, para o widget mostrar o resultado.</summary>
@@ -1653,8 +1676,14 @@ public sealed class SpotifyAccount
 
     // ------------------------------------------------------------------ HTTP
 
+    private bool _quotaBlocked;
+    private bool _waitStatus; // o aviso de espera está na página do plugin
+
     private async Task<JsonNode?> RequestAsync(HttpMethod method, string path, JsonNode? body)
     {
+        // O Spotify mandou esperar: nem pergunta (cada pedido recusado pode contar e esticar a espera).
+        if (DateTimeOffset.UtcNow < _backoffUntil)
+            throw new SpotifyApiException(429, WaitText(_quotaBlocked, _backoffUntil)) { RetryAfter = _backoffUntil - DateTimeOffset.UtcNow };
         for (var attempt = 0; ; attempt++)
         {
             var access = await AccessTokenAsync(force: attempt > 0).ConfigureAwait(false)
@@ -1673,11 +1702,26 @@ public sealed class SpotifyAccount
             {
                 var retry = response.Headers.RetryAfter?.Delta;
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                    _backoffUntil = DateTimeOffset.UtcNow + (retry ?? TimeSpan.FromSeconds(30));
+                {
+                    var quota = text.Contains("QUOTA_EXCEEDED", StringComparison.Ordinal);
+                    var until = DateTimeOffset.UtcNow + (retry ?? TimeSpan.FromSeconds(quota ? 600 : 30));
+                    if (until > _backoffUntil)
+                        (_backoffUntil, _quotaBlocked) = (until, quota);
+                    Logger?.LogWarning("Spotify recusou {Path} com 429 ({Reason}); esperando até {Until:HH:mm}.", path,
+                        quota ? "cota do dia" : "pedidos demais", until.ToLocalTime());
+                    _waitStatus = true;
+                    SetStatus(WaitText(quota, until));
+                    throw new SpotifyApiException(429, WaitText(quota, until)) { RetryAfter = retry };
+                }
                 var described = Describe((int)response.StatusCode, text);
                 if (described == NoPremiumText)
                     NotePremium(false);
                 throw new SpotifyApiException((int)response.StatusCode, described) { RetryAfter = retry };
+            }
+            if (_waitStatus)
+            {
+                _waitStatus = false;
+                SetStatus(null);
             }
             // Comando de player aceito: só conta Premium consegue.
             if (method != HttpMethod.Get && path.StartsWith("me/player", StringComparison.Ordinal))

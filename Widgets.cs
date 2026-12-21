@@ -571,10 +571,19 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             Context.RequestRender();
     }
 
+    private (string, string, bool)? _localKey;
+
     protected override void OnChanged()
     {
         base.OnChanged();
-        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1)); // música trocou no PC: confere curtida etc.
+        // Música trocou ou pausou no PC: confere na conta (curtida etc.). Só nessas horas: o Windows avisa também a cada
+        // segundo que a música anda, e ler a conta em todos esses avisos gastava a cota diária da API.
+        var np = Session.Current;
+        var key = (np.Title, np.Artist, np.IsPlaying);
+        if (_localKey == key)
+            return;
+        _localKey = key;
+        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1));
     }
 
     private DateTimeOffset _lastVolume;
@@ -588,8 +597,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     {
         var now = Context.Host.Time.GetUtcNow();
         var render = false;
-        // A barra de volume segue a do app: lê a conta a cada 1,5 s (em vez de 3 s) enquanto o player está acordado.
-        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1.5));
+        // Lê a conta no ritmo normal (a barra anda sozinha entre as leituras). Antes eram 1,5 s, o dia todo com o painel
+        // ligado: mais de 50 mil pedidos por dia, e o Spotify corta o app ao passar da cota.
+        _ = Account.PollAsync();
         // Guarda o volume do app enquanto não está mudo, para o toque no alto-falante voltar a ele.
         if (Account.Player is { VolumePercent: int appVolume } p && IsThisPc(p))
         {
