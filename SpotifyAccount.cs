@@ -380,12 +380,30 @@ public sealed class SpotifyAccount
     /// <summary>
     /// De quanto em quanto tempo ler o player sozinho. O Spotify conta os pedidos por dia (cota do modo de
     /// desenvolvimento, sem número publicado) e, ao passar, recusa tudo por horas. A barra anda sozinha entre as leituras.
-    /// Tocando neste PC: 15 s (o Windows já avisa na hora quando a música troca ou pausa, e aí lê na hora); tocando em
-    /// outro aparelho: 5 s; parado ou sem nada: 30 s.
+    /// Tocando neste PC: 60 s, só para conferir aleatório, volume e curtida (música, play/pausa e posição vêm do Windows,
+    /// e trocar ou pausar já lê na hora). Tocando em outro aparelho: 10 s. Parado ou sem nada: 2 min. Tocar no painel
+    /// também lê na hora (no máximo a cada 3 s).
     /// </summary>
-    private TimeSpan PollInterval => Player is not { IsPlaying: true } p ? TimeSpan.FromSeconds(30)
-        : p.IsLocal && MediaSession.Shared.Current is { HasSession: true, IsSpotify: true } ? TimeSpan.FromSeconds(15)
-        : TimeSpan.FromSeconds(5);
+    private TimeSpan PollInterval => Player is not { IsPlaying: true } p ? TimeSpan.FromMinutes(2)
+        : p.IsLocal && MediaSession.Shared.Current is { HasSession: true, IsSpotify: true } ? TimeSpan.FromSeconds(60)
+        : TimeSpan.FromSeconds(10);
+
+    private int _requestsToday;
+    private DateOnly _requestsDay;
+
+    /// <summary>Quantos pedidos este plugin fez hoje à API (para ver na página do plugin).</summary>
+    public int RequestsToday => _requestsDay == DateOnly.FromDateTime(DateTime.Now) ? _requestsToday : 0;
+
+    private void CountRequest()
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        lock (_lock)
+        {
+            if (_requestsDay != today)
+                (_requestsDay, _requestsToday) = (today, 0);
+            _requestsToday++;
+        }
+    }
 
     /// <summary>Até quando o Spotify mandou esperar (cota do dia estourada ou pedidos demais de uma vez).</summary>
     public DateTimeOffset? BlockedUntil => DateTimeOffset.UtcNow < _backoffUntil ? _backoffUntil : null;
@@ -1694,6 +1712,7 @@ public sealed class SpotifyAccount
                 request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
             else if (method == HttpMethod.Put || method == HttpMethod.Post)
                 request.Content = new StringContent("", Encoding.UTF8, "application/json");
+            CountRequest();
             using var response = await Http.SendAsync(request).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
                 continue;

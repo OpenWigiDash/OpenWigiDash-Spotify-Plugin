@@ -14,6 +14,10 @@
                   Account.LoggingIn ? "Esperando você autorizar no navegador..." : "Não conectado")
             </MudText>
         </MudStack>
+        @if (Account.Connected)
+        {
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">Pedidos à API do Spotify hoje: @Account.RequestsToday</MudText>
+        }
         @if (!string.IsNullOrEmpty(Account.Status))
         {
             <MudText Typo="Typo.caption" Color="Color.Warning">@Account.Status</MudText>

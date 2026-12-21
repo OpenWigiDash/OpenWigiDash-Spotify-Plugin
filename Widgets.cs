@@ -255,6 +255,9 @@ public abstract partial class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask IWidgetInstance.OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
+        // Mexeram no painel: confere a conta agora (entre um toque e outro ela é lida bem devagar, para poupar a cota).
+        if (touch.Kind == TouchKind.PressStarted)
+            _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(3));
         if (_save is not null)
         {
             await OnSaveTouchAsync(touch).ConfigureAwait(false);
