@@ -428,4 +428,35 @@ public class CompactPlayerTests
         Assert.Equal(2f, new LyricsOptions { FontPercent = 500 }.FontScale);
         Assert.Equal(0.6f, new LyricsOptions { FontPercent = 10 }.FontScale);
     }
+
+    [Fact]
+    public void Lista_guardada_nao_volta_a_ser_so_a_primeira_pagina()
+    {
+        var account = SpotifyAccount.Shared;
+        const string uri = "spotify:playlist:teste-cache";
+        ListItem Item(int i) => new("spotify:track:" + i, "Música " + i, "", null);
+        var full = new ContextPage("Playlist", "Teste", null, null, null, 120, Enumerable.Range(0, 120).Select(Item).ToList());
+        var first = full with { Items = full.Items.Take(50).ToList(), Partial = true };
+
+        account.RememberPage(uri, first);
+        Assert.Same(first, account.CachedPage(uri));
+        account.RememberPage(uri, full);
+        Assert.Same(full, account.CachedPage(uri));
+        account.RememberPage(uri, first); // pré-carga atrasada não apaga a lista inteira
+        Assert.Same(full, account.CachedPage(uri));
+        var edited = full with { Items = full.Items.Skip(1).ToList(), Total = 119 };
+        account.RememberPage(uri, edited); // tirou uma música: guarda como está na tela
+        Assert.Same(edited, account.CachedPage(uri));
+        account.RememberPage(SpotifyInstanceBase.QueueUri, full with { Plain = true }); // fila muda sozinha: não guarda
+        Assert.Null(account.CachedPage(SpotifyInstanceBase.QueueUri));
+    }
+
+    [Fact]
+    public void Aviso_de_espera_diz_a_hora_quando_e_a_cota_do_dia()
+    {
+        var until = DateTimeOffset.UtcNow + TimeSpan.FromHours(2);
+        var at = until.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal($"Limite diário do Spotify até {at}", SpotifyAccount.WaitText(true, until));
+        Assert.Equal("Spotify pediu para esperar um pouco", SpotifyAccount.WaitText(false, DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30)));
+    }
 }

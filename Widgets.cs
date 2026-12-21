@@ -255,6 +255,9 @@ public abstract partial class SpotifyInstanceBase : IWidgetInstance
 
     async ValueTask IWidgetInstance.OnTouchAsync(TouchEvent touch, CancellationToken cancellationToken)
     {
+        // Mexeram no painel: confere a conta agora (entre um toque e outro ela é lida bem devagar, para poupar a cota).
+        if (touch.Kind == TouchKind.PressStarted)
+            _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(3));
         if (_save is not null)
         {
             await OnSaveTouchAsync(touch).ConfigureAwait(false);
@@ -571,10 +574,19 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             Context.RequestRender();
     }
 
+    private (string, string, bool)? _localKey;
+
     protected override void OnChanged()
     {
         base.OnChanged();
-        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1)); // música trocou no PC: confere curtida etc.
+        // Música trocou ou pausou no PC: confere na conta (curtida etc.). Só nessas horas: o Windows avisa também a cada
+        // segundo que a música anda, e ler a conta em todos esses avisos gastava a cota diária da API.
+        var np = Session.Current;
+        var key = (np.Title, np.Artist, np.IsPlaying);
+        if (_localKey == key)
+            return;
+        _localKey = key;
+        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1));
     }
 
     private DateTimeOffset _lastVolume;
@@ -588,8 +600,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     {
         var now = Context.Host.Time.GetUtcNow();
         var render = false;
-        // A barra de volume segue a do app: lê a conta a cada 1,5 s (em vez de 3 s) enquanto o player está acordado.
-        _ = Account.PollAsync(minAge: TimeSpan.FromSeconds(1.5));
+        // Lê a conta no ritmo normal (a barra anda sozinha entre as leituras). Antes eram 1,5 s, o dia todo com o painel
+        // ligado: mais de 50 mil pedidos por dia, e o Spotify corta o app ao passar da cota.
+        _ = Account.PollAsync();
         // Guarda o volume do app enquanto não está mudo, para o toque no alto-falante voltar a ele.
         if (Account.Player is { VolumePercent: int appVolume } p && IsThisPc(p))
         {
@@ -786,7 +799,7 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
             ShowToast(await Account.SetVolumeAsync((int)Math.Round(fraction * 100)).ConfigureAwait(false));
             return;
         }
-        if (IsThisPc(Account.Player))
+        if (AppVolumeByAccount(Account.Player))
         {
             // A barra é a mesma do app: muda o volume do app pela conta. Se o mixer do Windows estava mudo, solta,
             // senão a barra anda e nada sai.
@@ -808,12 +821,18 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
     /// conta, vale o mixer.
     /// </summary>
     public static VolumeState LocalVolume(VolumeState mixer, PlayerState? player) =>
-        IsThisPc(player) && player!.VolumePercent is int app
+        AppVolumeByAccount(player) && player!.VolumePercent is int app
             ? new VolumeState(app / 100f, app == 0 || mixer.Muted)
             : mixer;
 
     /// <summary>O Spotify deste PC está com o volume do app em 0 (mudo pelo próprio app).</summary>
-    public static bool AppMuted(PlayerState? player) => IsThisPc(player) && player!.VolumePercent == 0;
+    public static bool AppMuted(PlayerState? player) => AppVolumeByAccount(player) && player!.VolumePercent == 0;
+
+    /// <summary>
+    /// O volume deste PC vai pela conta (o mesmo da barra do app)? Só se a conta vê este PC e o Spotify não mandou
+    /// esperar: com a API bloqueada (cota do dia) a barra e o mudo passam para o mixer do Windows, que sempre funciona.
+    /// </summary>
+    private static bool AppVolumeByAccount(PlayerState? player) => IsThisPc(player) && SpotifyAccount.Shared.BlockedUntil is null;
 
     /// <summary>A conta vê o Spotify deste PC e deixa mudar o volume dele.</summary>
     public static bool IsThisPc(PlayerState? player) =>
@@ -824,9 +843,9 @@ public sealed class NowPlayingInstance : SpotifyInstanceBase
         if (!remote)
         {
             var player = Account.Player;
-            if (!IsThisPc(player))
+            if (!AppVolumeByAccount(player))
             {
-                // Sem conta (ou a conta não vê este PC): só o mixer do Windows.
+                // Sem conta (ou a conta não vê este PC, ou está bloqueada): só o mixer do Windows.
                 await Task.Run(SpotifyVolume.ToggleMute).ConfigureAwait(false);
                 Context.RequestRender();
                 return;
@@ -1008,8 +1027,11 @@ public sealed class ShortcutInstance : SpotifyInstanceBase
     private bool _pressed;
     private bool _fullscreen;
 
+    // A cada volta pré-carrega a lista do atalho (só a primeira vez: depois já está guardada), para o toque abrir na hora.
     public ShortcutInstance(IWidgetContext context) : base(context) =>
-        _ = LoopAsync(TimeSpan.FromSeconds(5), () => Task.CompletedTask);
+        _ = LoopAsync(TimeSpan.FromSeconds(5), () => Options.Uri is { } uri && CanBrowse(uri)
+            ? Account.PrefetchAsync(uri, Options.Title, Options.ImageUrl, Context.Stopping)
+            : Task.CompletedTask);
 
     public ShortcutOptions Options { get; private set; } = new();
 

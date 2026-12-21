@@ -15,6 +15,7 @@ public abstract partial class SpotifyInstanceBase
 
     private BrowseState? _browse;
     private readonly Stack<BrowseState> _browseBack = new(); // telas anteriores (artista → álbum)
+    private readonly Lock _browseLoad = new();        // a lista que chega por partes não atropela outra mudança
     private BrowseHit _browseHit;
     private int _browseHitArg = -1;
     private bool _browseExitOnClose;
@@ -79,7 +80,7 @@ public abstract partial class SpotifyInstanceBase
         return new BrowseFrame(st, Account.Player?.Track?.Uri, playing, Account.Player?.IsPlaying != true, shuffle, _browseHit, _browseHitArg, Toast);
     }
 
-    private static async Task<ContextPage?> LoadBrowsePageAsync(string uri, string title, string? image)
+    private static async Task<ContextPage?> LoadBrowsePageAsync(string uri, string title, string? image, Action<ContextPage>? partial = null)
     {
         if (uri == QueueUri)
             return BrowseLogic.QueuePage(await Account.GetQueueAsync().ConfigureAwait(false), Account.Track);
@@ -87,32 +88,106 @@ public abstract partial class SpotifyInstanceBase
             return BrowseLogic.DevicesPage(await Account.GetDevicesAsync().ConfigureAwait(false));
         return uri.Contains(":artist:", StringComparison.Ordinal)
             ? await Account.GetArtistContextAsync(uri, title, image).ConfigureAwait(false)
-            : await Account.GetContextPageAsync(uri, title, image).ConfigureAwait(false);
+            : await Account.GetContextPageAsync(uri, title, image, partial).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Abre a lista. O que já foi aberto antes (ou pré-carregado pelo atalho) aparece na hora e é atualizado por trás;
+    /// o que é novo aparece com as primeiras 50 músicas assim que chegam (~0,5 s), e o resto entra em seguida.
+    /// </summary>
     private async Task OpenBrowseAsync(string uri, string title, string? image)
     {
         var artist = uri.Contains(":artist:", StringComparison.Ordinal);
-        var loading = new BrowseState(uri, title, image, null, null, Mode: BrowseModeFor(uri, artist));
+        var plain = uri is QueueUri or DevicesUri;
+        var cached = plain ? null : Account.CachedPage(uri);
+        var loading = new BrowseState(uri, title, image, cached, null, Mode: BrowseModeFor(uri, artist));
         _browse = loading;
+        var shown = cached; // a página que este carregamento pôs na tela por último
         Context.RequestRender();
+        if (!plain && Account.PageIsFresh(uri))
+        {
+            if (uri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
+                _ = CheckEditableAsync(uri);
+            return; // aberta há pouco: a guardada vale, sem gastar pedidos
+        }
         try
         {
-            var page = await LoadBrowsePageAsync(uri, title, image).ConfigureAwait(false);
-            if (ReferenceEquals(_browse, loading))
+            var page = await LoadBrowsePageAsync(uri, title, image, p =>
             {
-                var st = loading with { Page = page, Error = page is null ? "Não deu para abrir." : null };
-                _browse = page is not null && st.Plain ? AtCurrent(st) : st;
+                lock (_browseLoad)
+                {
+                    if (_browse is { } now && now.Uri == uri && ReferenceEquals(now.Page, shown) && (shown is null || shown.Partial))
+                        Show(now with { Page = shown = p });
+                }
+            }).ConfigureAwait(false);
+            if (plain)
+            {
+                if (ReferenceEquals(_browse, loading))
+                {
+                    var st = loading with { Page = page, Error = page is null ? "Não deu para abrir." : null };
+                    _browse = page is not null ? AtCurrent(st) : st;
+                }
+            }
+            else if (page is null)
+            {
+                if (_browse is { } now && now.Uri == uri && now.Page is null)
+                    _browse = now with { Error = "Não deu para abrir." };
+            }
+            else
+            {
+                var stale = false;
+                lock (_browseLoad)
+                {
+                    if (_browse is { } now && now.Uri == uri)
+                    {
+                        if (ReferenceEquals(now.Page, shown))
+                            ShowPage(now, page);
+                        if (!page.Partial)
+                            Account.MarkFetched(uri);
+                        else
+                            stale = now.Page?.Partial == true; // mexeram na lista enquanto chegava: lê de novo
+                    }
+                }
+                if (stale)
+                    _ = ReloadBrowseAsync(uri, title, image);
             }
             if (page is not null && uri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
                 _ = CheckEditableAsync(uri);
         }
         catch (Exception ex)
         {
-            if (ReferenceEquals(_browse, loading))
-                _browse = loading with { Error = ex is SpotifyApiException ? ex.Message : "Não deu para carregar. Tente de novo." };
+            if (_browse is { } now && now.Uri == uri && now.Page is null)
+                _browse = now with { Error = ex is SpotifyApiException ? ex.Message : "Não deu para carregar. Tente de novo." };
+            // Com a versão guardada na tela, fica ela.
         }
         Context.RequestRender();
+    }
+
+    /// <summary>Lista inteira de novo (depois de tirar ou mover uma música enquanto o resto ainda chegava).</summary>
+    private async Task ReloadBrowseAsync(string uri, string title, string? image)
+    {
+        try
+        {
+            if (await LoadBrowsePageAsync(uri, title, image).ConfigureAwait(false) is not { } page)
+                return;
+            lock (_browseLoad)
+            {
+                if (_browse is { } now && now.Uri == uri)
+                    ShowPage(now, page);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Fica o que está na tela.
+        }
+    }
+
+    /// <summary>Troca as músicas da tela sem mexer no resto (ordem, filtro, modo, seleção) e sem passar da última página.</summary>
+    private void ShowPage(BrowseState now, ContextPage page)
+    {
+        var next = now with { Page = page };
+        var pages = BrowseLayoutFor(next).Pages;
+        Show(next with { PageIndex = Math.Clamp(next.PageIndex, 0, Math.Max(0, pages - 1)) });
     }
 
     /// <summary>Fila e aparelhos abrem na página do que está tocando.</summary>
@@ -189,6 +264,8 @@ public abstract partial class SpotifyInstanceBase
     private void Show(BrowseState st)
     {
         _browse = st;
+        if (st.Page is { Plain: false } page)
+            Account.RememberPage(st.Uri, page);
         Context.RequestRender();
     }
 

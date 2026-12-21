@@ -729,17 +729,21 @@ public static partial class Renderer
     {
         if (string.IsNullOrEmpty(toast) || area.Width < 40)
             return;
+        // Aviso comprido num widget pequeno: quebra em duas linhas em vez de cortar com reticências, para a parte do
+        // fim (como a hora em que volta) não sumir.
         using var font = Font(theme, 13 * s, bold: true);
         var size = g.MeasureString(toast, font);
+        var wrap = size.Width + 28 * s > area.Width - 12;
         var tw = Math.Min(area.Width - 12, size.Width + 28 * s);
-        var th = font.Height + 14 * s;
+        var th = font.Height * (wrap ? 2.1f : 1) + 14 * s;
         var r = new RectangleF(area.X + (area.Width - tw) / 2, area.Y + (area.Height - th) / 2, tw, th);
         using var brush = new SolidBrush(Color.FromArgb(235, 28, 28, 28));
         using var border = new Pen(Color.FromArgb(90, 30, 215, 96), Math.Max(1, 1.5f * s));
-        using var path = RoundPath(r, th / 2);
+        using var path = RoundPath(r, Math.Min(th / 2, font.Height * 0.9f));
         g.FillPath(brush, path);
         g.DrawPath(border, path);
-        DrawText(g, toast, font, Text, r, center: true, vcenter: true);
+        var inner = RectangleF.Inflate(r, -10 * s, 0);
+        DrawText(g, toast, font, Text, inner, center: true, vcenter: true, wrap: wrap);
     }
 
     private static void DrawIcon(Graphics g, Glyph glyph, RectangleF r, bool pressed, Color color, float s)
