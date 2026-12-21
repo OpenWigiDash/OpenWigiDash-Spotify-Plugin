@@ -91,6 +91,7 @@ public sealed class SpotifyAccount
     private string? _likedUri;
     // Última versão de cada playlist/álbum/artista aberto: reabrir mostra na hora e atualiza por trás.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ContextPage> _pages = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _pagesFetched = new();
     private readonly SemaphoreSlim _prefetchGate = new(1, 1);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _prefetchFailed = new();
     // Músicas que passaram desde que o plugin abriu (a mais recente primeiro). O histórico do Spotify demora minutos.
@@ -288,6 +289,8 @@ public sealed class SpotifyAccount
         _liked = null;
         _displayName = null;
         _pages.Clear();
+        _pagesFetched.Clear();
+        _editable.Clear();
         LastStartedUri = null;
     }
 
@@ -507,11 +510,17 @@ public sealed class SpotifyAccount
     {
         if (!playlistUri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
             return false;
+        if (_editable.TryGetValue(playlistUri, out var known))
+            return known; // dono e colaborativa quase nunca mudam: pergunta uma vez por playlist
         var id = playlistUri.Split(':')[^1];
         var info = await RequestAsync(HttpMethod.Get, $"playlists/{id}?fields=owner(id),collaborative", null).ConfigureAwait(false);
-        return info?["collaborative"]?.GetValue<bool>() == true
+        var editable = info?["collaborative"]?.GetValue<bool>() == true
             || info?["owner"]?["id"]?.GetValue<string>() == await UserIdAsync().ConfigureAwait(false);
+        _editable[playlistUri] = editable;
+        return editable;
     }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _editable = new();
 
     /// <summary>Tira a música da playlist (o Spotify tira todas as vezes que ela aparece).</summary>
     public Task<string?> RemoveFromPlaylistAsync(string playlistUri, string playlistName, string uri) =>
@@ -1031,6 +1040,16 @@ public sealed class SpotifyAccount
 
     /// <summary>A última versão guardada de <paramref name="uri"/> (pode estar velha ou ser só a primeira página).</summary>
     public ContextPage? CachedPage(string uri) => _pages.TryGetValue(uri, out var page) ? page : null;
+
+    /// <summary>
+    /// A versão guardada veio da API há pouco (10 min) e está inteira: reabrir não busca de novo. Cada busca das
+    /// Curtidas são ~15 pedidos, e a cota do dia é pequena.
+    /// </summary>
+    public bool PageIsFresh(string uri) => _pages.TryGetValue(uri, out var page) && !page.Partial &&
+        _pagesFetched.TryGetValue(uri, out var at) && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(10);
+
+    /// <summary>A lista inteira acabou de chegar da API.</summary>
+    public void MarkFetched(string uri) => _pagesFetched[uri] = DateTimeOffset.UtcNow;
 
     /// <summary>Guarda a versão que está na tela (com o que foi tirado ou movido) para abrir na hora da próxima vez.</summary>
     public void RememberPage(string uri, ContextPage page)

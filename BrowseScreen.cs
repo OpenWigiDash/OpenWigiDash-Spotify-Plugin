@@ -104,6 +104,12 @@ public abstract partial class SpotifyInstanceBase
         _browse = loading;
         var shown = cached; // a página que este carregamento pôs na tela por último
         Context.RequestRender();
+        if (!plain && Account.PageIsFresh(uri))
+        {
+            if (uri.StartsWith("spotify:playlist:", StringComparison.Ordinal))
+                _ = CheckEditableAsync(uri);
+            return; // aberta há pouco: a guardada vale, sem gastar pedidos
+        }
         try
         {
             var page = await LoadBrowsePageAsync(uri, title, image, p =>
@@ -136,6 +142,8 @@ public abstract partial class SpotifyInstanceBase
                     {
                         if (ReferenceEquals(now.Page, shown))
                             ShowPage(now, page);
+                        if (!page.Partial)
+                            Account.MarkFetched(uri);
                         else
                             stale = now.Page?.Partial == true; // mexeram na lista enquanto chegava: lê de novo
                     }
