@@ -456,7 +456,7 @@ public class CompactPlayerTests
     {
         var until = DateTimeOffset.UtcNow + TimeSpan.FromHours(2);
         var at = until.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal($"Limite diário do Spotify atingido. Volta às {at}", SpotifyAccount.WaitText(true, until));
+        Assert.Equal($"Limite diário do Spotify até {at}", SpotifyAccount.WaitText(true, until));
         Assert.Equal("Spotify pediu para esperar um pouco", SpotifyAccount.WaitText(false, DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30)));
     }
 }

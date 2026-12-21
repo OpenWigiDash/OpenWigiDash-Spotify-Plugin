@@ -415,7 +415,7 @@ public sealed class SpotifyAccount
         if (!quota && left < TimeSpan.FromMinutes(2))
             return "Spotify pediu para esperar um pouco";
         var at = until.ToLocalTime().ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        return quota ? $"Limite diário do Spotify atingido. Volta às {at}" : $"Spotify pediu para esperar. Volta às {at}";
+        return quota ? $"Limite diário do Spotify até {at}" : $"Spotify pediu para esperar até {at}";
     }
 
     /// <summary>Lê de novo logo depois de um comando, para o widget mostrar o resultado.</summary>
