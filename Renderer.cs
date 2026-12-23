@@ -79,6 +79,9 @@ public static partial class Renderer
 
         if (!np.HasSession)
         {
+            // Vazio, fica igual aos botões: card cinza com o símbolo do Spotify no fundo.
+            g.Clear(Card);
+            DrawBackdrop(g, size, Card);
             DrawEmpty(g, theme, w, h);
             DrawToast(g, theme, view.Toast, new RectangleF(0, h * 0.7f, w, h * 0.2f), Math.Max(0.6f, h / 290f));
             return ToFrame(bmp);
@@ -405,6 +408,9 @@ public static partial class Renderer
             s = Math.Clamp(w / 300f, 0.55f, 2.4f);
         if (!np.HasSession)
         {
+            // Vazio, fica igual aos botões: card cinza com o símbolo do Spotify no fundo.
+            g.Clear(Card);
+            DrawBackdrop(g, size, Card);
             using var f = Font(theme, 15 * s);
             DrawGlyph(g, Glyph.Lyrics, new RectangleF(w / 2f - 16 * s, h / 2f - 34 * s, 32 * s, 32 * s), Muted);
             DrawText(g, "Nada tocando no Spotify", f, Muted, new RectangleF(0, h / 2f + 4 * s, w, f.Height * 2.6f), center: true, wrap: true);
@@ -543,6 +549,8 @@ public static partial class Renderer
 
         if (title is null)
         {
+            // Ainda sem atalho: o símbolo do Spotify no fundo, como nos botões.
+            DrawBackdrop(g, size, Card);
             var icon = Math.Min(w, h) * (mini ? 0.42f : 0.3f);
             DrawGlyph(g, Glyph.Plus, new RectangleF((w - icon) / 2, mini ? (h - icon) / 2 : h * 0.2f, icon, icon), Muted);
             if (!mini)
